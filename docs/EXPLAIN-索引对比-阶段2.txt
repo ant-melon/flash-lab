@@ -1,0 +1,103 @@
+# 阶段2 EXPLAIN 快照
+# 记录时间: 2026-12-03 19:17:15
+# 说明: 「加索引前」数据来自 2026-12-03 17:05 实测；「加索引后」来自 19:20 补索引完成后的实测
+
+======================================================
+一、加索引前（v1 状态，2026-12-03 17:05 实测）
+======================================================
+
+## A. 课程列表主查询
+SELECT * FROM courses ORDER BY id LIMIT 20;
+type=index  key=PRIMARY  key_len=8  rows=20  Extra=NULL
+→ 走主键顺序扫，无 filesort。200 行规模下已是最优，索引不是瓶颈。
+
+## A2. 课程列表 count
+SELECT COUNT(*) FROM courses;
+type=index  key=PRIMARY  rows=200  Extra=Using index
+→ 覆盖索引，代价极低。
+
+## B. 课程详情-章节查询  【问题查询】
+SELECT * FROM chapters WHERE course_id = 1 ORDER BY sort_order;
+type=ALL  key=NULL  rows=2000  filtered=10.00  Extra=Using where; Using filesort
+→ 全表扫 2000 行 + filesort。
+
+## C. 进度查询  【头号问题查询】
+SELECT * FROM progress WHERE user_id = 1 AND course_id = 1 ORDER BY id DESC;
+type=index  key=PRIMARY  rows=53621  filtered=1.00  Extra=Using where; Backward index scan
+→ 沿主键反向全扫 53621 行，仅 1% 满足条件。这是 5 QPS 的直接原因。
+→ 单次执行耗时 0.0333s = 33ms（无并发）
+
+## D. 电子书
+SELECT * FROM ebooks WHERE id = 1;
+type=const  key=PRIMARY  rows=1  Extra=NULL
+→ 主键等值，已最优，无需优化。
+
+======================================================
+二、加索引后（v2-index-only 状态，2026-12-03 19:20 实测）
+======================================================
+
+## 已建索引清单
+chapters    idx_course_sort       (course_id, sort_order)  NON_UNIQUE=1
+progress    idx_user_course_id   (user_id, course_id, id)  NON_UNIQUE=1
+enrollments idx_user_course      (user_id, course_id)      NON_UNIQUE=1
+courses     uk_slug              (slug)                    NON_UNIQUE=0 (UNIQUE)
+courses     idx_status_id        (status, id)              NON_UNIQUE=1
+live_rooms  idx_course_status    (course_id, status)       NON_UNIQUE=1
+
+## B. 章节查询（已优化）
+SELECT * FROM chapters WHERE course_id = 1 ORDER BY sort_order;
+type=ref  key=idx_course_sort  key_len=8  ref=const  rows=10  filtered=100.00  Extra=NULL
+→ ALL → ref，rows 2000 → 10，filesort 消失。
+
+## C. 进度查询（已优化）
+SELECT * FROM progress WHERE user_id = 1 AND course_id = 1 ORDER BY id DESC;
+type=ref  key=idx_user_course_id  key_len=16  ref=const,const  rows=16486(估算)  filtered=100.00
+Extra=Backward index scan
+
+## C 的真实执行统计（EXPLAIN ANALYZE）
+-> Index lookup on progress using idx_user_course_id (user_id=1, course_id=1) (reverse)
+   (cost=1865 rows=16486) (actual time=9.03..22.6 rows=8639 loops=1)
+→ actual rows=8639（与 COUNT(*) 吻合），rows=16486 只是 InnoDB 采样估算偏差。
+→ actual time 22.6ms（加索引前 33ms），仅快约 1/3。
+→ 关键结论：瓶颈已从「找行」转移到「序列化 8639 行 JSON + 4MB 传输」。
+
+## 索引体积（ANALYZE TABLE 后）
+progress    58515 rows  idx 2.52 MB
+enrollments 20100 rows  idx 1.52 MB
+chapters     2000 rows  idx 0.08 MB
+courses       200 rows  idx 0.03 MB
+live_rooms     20 rows  idx 0.02 MB
+
+======================================================
+三、注意事项
+======================================================
+
+1. progress 的 rows=16486 是估算偏差，不是真实行数。真实 8639。
+   原因：数据高度规律（种子 $i%500 / $i%200 周期性），索引下潜采样无法代表全局分布。
+2. 索引体积刚建完显示 0.00 MB 属正常，那是 InnoDB 内存统计未回写；ANALYZE TABLE 后正常。
+3. enrollments 每个 (user_id, course_id) 有 20 条重复（LCM(500,200)=1000，20000/1000=20 轮）。
+   所以只能加普通索引，UNIQUE 留到阶段 3 配合 Cache::lock + 数据清洗。
+4. courses.slug 无重复，UNIQUE 索引已安全建立。
+
+======================================================
+四、附录：加索引前的原始 EXPLAIN 输出（用户 18:58 采集）
+======================================================
+以下为 mysql 客户端原始输出，未做任何整理，可作为最可信的留底。
+
+查询依次为：
+  1. SELECT * FROM courses ORDER BY id LIMIT 20;
+  2. SELECT COUNT(*) FROM courses;
+  3. SELECT * FROM chapters WHERE course_id = 1 ORDER BY sort_order;
+  4. SELECT * FROM progress WHERE user_id = 1 AND course_id = 1 ORDER BY id DESC;
+  5. SELECT * FROM ebooks WHERE id = 1;
+
+id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
+1	SIMPLE	courses	NULL	index	NULL	PRIMARY	8	NULL	20	100.00	NULL
+id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
+1	SIMPLE	courses	NULL	index	NULL	PRIMARY	8	NULL	200	100.00	Using index
+id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
+1	SIMPLE	chapters	NULL	ALL	NULL	NULL	NULL	NULL	2000	10.00	Using where; Using filesort
+id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
+1	SIMPLE	progress	NULL	index	NULL	PRIMARY	8	NULL	53621	1.00	Using where; Backward index scan
+id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
+1	SIMPLE	ebooks	NULL	const	PRIMARY	PRIMARY	8	const	1	100.00	NULL

@@ -1,18 +1,30 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use App\Models\Chapter;
 use App\Models\Course;
+use App\Services\CourseCacheService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class CourseController extends Controller
 {
+    public function __construct(
+        private readonly CourseCacheService $courseCache,
+    ) {}
+
     /**
-     * [阶段1缺陷] 课程列表：全表扫描 + 无缓存 + 无索引过滤。
-     * 阶段2 改为 Cache::remember 缓存热门课程，status 加索引。
+     * 课程列表。
+     *
+     * 阶段2 说明：这里【没有】加缓存。
+     * 原因：分页 + status 的组合会形成大量不同 key（page×status×per_page），
+     *      命中率低，反而白占 Redis 内存；而且列表数据本身变化频率高于详情。
+     *      真正的收益在详情页（热点集中），所以阶段2 只缓存详情。
+     *
+     * status 已加索引（courses.idx_status_id），status 过滤不再全表扫。
      */
     public function index(Request $request): JsonResponse
     {
@@ -34,18 +46,24 @@ class CourseController extends Controller
     }
 
     /**
-     * [阶段1缺陷] 课程详情：N+1 查询（章节单独查，无预加载、无缓存）。
-     * 阶段2 用 with('chapters') + Redis 逻辑过期缓存。
+     * 课程详情（含章节）。
+     *
+     * 阶段2 改造：
+     *   1. 走 CourseCacheService，逻辑过期 + 互斥重建；
+     *   2. 缓存未命中时用 with('chapters') 预加载，把 N+1 压到固定 2 条 SQL；
+     *   3. 命中缓存时完全不碰 MySQL。
+     *
+     * 依赖注入用构造器（服务只初始化一次，比每次方法调用时解析更省），
+     * $id 作为路由参数由框架按位置注入，单独保留在方法签名里。
      */
     public function show(int $id): JsonResponse
     {
-        $course = Course::findOrFail($id);
-        $chapters = Chapter::where('course_id', $id)
-            ->orderBy('sort_order')
-            ->get();
+        $data = $this->courseCache->getCourseDetail($id);
 
-        return response()->json([
-            'data' => array_merge($course->toArray(), ['chapters' => $chapters->toArray()]),
-        ]);
+        if ($data === null) {
+            return response()->json(['message' => '课程不存在'], 404);
+        }
+
+        return response()->json(['data' => $data]);
     }
 }

@@ -1,0 +1,27 @@
+# ── macOS ──
+.DS_Store
+**/.DS_Store
+._*
+
+# ── 编辑器 ──
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# ── Laravel / PHP ──
+src/vendor/
+src/.env
+src/.env.*.local
+src/storage/*.key
+src/storage/logs/*.log
+src/bootstrap/cache/*.php
+!src/bootstrap/cache/.gitignore
+
+# ── 压测临时产物（results 里的正式快照要保留，见下方规则）──
+benchmarks/results/*.tmp
+benchmarks/results/*.log
+
+# ── 本地工具与 AI 工作目录 ──
+.workbuddy/
+.remember/
