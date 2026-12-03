@@ -1,0 +1,7 @@
+# tag=v1 round=1 conns=10 dur=15s
+# load= 34.40 28.60 23.69 
+list rps=278.44 p50=32.91ms p99=98.54ms 
+detail rps=373.84 p50=25.57ms p99=49.67ms 
+ebook rps=397.05 p50=22.10ms p99=74.30ms 
+write rps=248.92 p50=36.34ms p99=157.63ms 
+query rps=81.69 p50=117.19ms p99=250.90ms 

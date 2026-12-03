@@ -1,0 +1,81 @@
+# 压测报告: v2-cache-c30
+# 时间: 2026-12-04 00:13:22
+# 运行方式: Docker wrk（共享 nginx 容器网络，127.0.0.1:80）
+# 目标: http://127.0.0.1:80
+# 参数: wrk -t4 -c30 -d30s --timeout 3s --latency
+# 起始负载(1min): 3.31
+
+## 1. 课程列表 GET /api/v1/courses
+Running 30s test @ http://127.0.0.1:80/api/v1/courses
+  4 threads and 30 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   117.53ms  121.76ms   1.24s    96.67%
+    Req/Sec    71.56     14.21   111.00     77.02%
+  Latency Distribution
+     50%   95.50ms
+     75%  110.73ms
+     90%  129.35ms
+     99%  912.57ms
+  8269 requests in 30.07s, 182.12MB read
+Requests/sec:    275.02
+Transfer/sec:      6.06MB
+
+## 2. 课程详情 GET /api/v1/courses/1
+Running 30s test @ http://127.0.0.1:80/api/v1/courses/1
+  4 threads and 30 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   102.65ms  110.26ms   1.14s    96.58%
+    Req/Sec    82.04     18.21   131.00     74.61%
+  Latency Distribution
+     50%   81.28ms
+     75%  100.02ms
+     90%  126.28ms
+     99%  812.52ms
+  9491 requests in 30.05s, 32.94MB read
+Requests/sec:    315.82
+Transfer/sec:      1.10MB
+
+## 3. 电子书详情 GET /api/v1/ebooks/1
+Running 30s test @ http://127.0.0.1:80/api/v1/ebooks/1
+  4 threads and 30 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   105.22ms  106.53ms   1.13s    96.41%
+    Req/Sec    79.63     17.86   128.00     67.71%
+  Latency Distribution
+     50%   84.01ms
+     75%  100.82ms
+     90%  126.24ms
+     99%  776.62ms
+  9175 requests in 30.03s, 5.99MB read
+Requests/sec:    305.51
+Transfer/sec:    204.37KB
+
+## 4. 进度上报 POST /api/v1/progress (写压力)
+Running 30s test @ http://127.0.0.1:80/api/v1/progress
+  4 threads and 30 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   116.03ms  105.03ms   1.15s    96.56%
+    Req/Sec    69.98     17.07   111.00     69.92%
+  Latency Distribution
+     50%   95.92ms
+     75%  113.86ms
+     90%  139.65ms
+     99%  776.12ms
+  8109 requests in 30.06s, 3.64MB read
+Requests/sec:    269.76
+Transfer/sec:    124.08KB
+
+## 5. 进度查询 GET /api/v1/progress/1/1
+Running 30s test @ http://127.0.0.1:80/api/v1/progress/1/1
+  4 threads and 30 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   138.99ms  174.10ms   1.53s    96.19%
+    Req/Sec    65.32     15.25   110.00     73.88%
+  Latency Distribution
+     50%  103.69ms
+     75%  123.32ms
+     90%  152.21ms
+     99%    1.24s 
+  7469 requests in 30.09s, 66.91MB read
+Requests/sec:    248.26
+Transfer/sec:      2.22MB

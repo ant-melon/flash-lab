@@ -1,0 +1,7 @@
+# tag=index round=1 conns=10 dur=15s
+# load= 24.94 26.99 23.52 
+list rps=349.30 p50=26.98ms p99=60.11ms 
+detail rps=350.77 p50=25.96ms p99=239.32ms 
+ebook rps=358.05 p50=25.12ms p99=94.65ms 
+write rps=287.44 p50=32.77ms p99=87.21ms 
+query rps=273.05 p50=34.19ms p99=95.12ms 

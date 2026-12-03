@@ -16,9 +16,13 @@ services:
       dockerfile: docker/Dockerfile
     volumes:
       - ../src:/var/www/html
+      # PHP-FPM 进程池调优配置（默认 max_children=5 会锁死压测吞吐）
+      # 挂载方式便于改配置后只重启容器、不用重建镜像
+      - ./php-fpm/zz-flash-lab-pool.conf:/usr/local/etc/php-fpm.d/zz-flash-lab-pool.conf:ro
+      - ./php-fpm/zz-flash-lab-opcache.ini:/usr/local/etc/php/conf.d/zz-flash-lab-opcache.ini:ro
     environment:
       APP_ENV: local
-      APP_DEBUG: "true"
+      APP_DEBUG: "false"
       APP_URL: http://localhost:8081
       DB_CONNECTION: mysql
       DB_HOST: mysql

@@ -53,11 +53,26 @@ class CourseController extends Controller
      *   2. 缓存未命中时用 with('chapters') 预加载，把 N+1 压到固定 2 条 SQL；
      *   3. 命中缓存时完全不碰 MySQL。
      *
-     * 依赖注入用构造器（服务只初始化一次，比每次方法调用时解析更省），
-     * $id 作为路由参数由框架按位置注入，单独保留在方法签名里。
+     * 「开/关缓存」通过 config('features.course_cache_enabled') 控制，
+     * 用于对照实验隔离缓存的独立贡献（关闭时等价于阶段 1 的实现）。
+     * 注意读的是 config() 而不是 env()：config:cache 之后 env() 返回 null。
      */
     public function show(int $id): JsonResponse
     {
+        if (! config('features.course_cache_enabled')) {
+            // 对照实验用：不经过缓存，直接查库（等价阶段 1 行为，
+            // 但保留 with('chapters') 预加载，避免把 N+1 和缓存两个变量混在一起）
+            $course = Course::query()
+                ->with(['chapters' => fn ($q) => $q->orderBy('sort_order')])
+                ->find($id);
+
+            if ($course === null) {
+                return response()->json(['message' => '课程不存在'], 404);
+            }
+
+            return response()->json(['data' => $course->toArray()]);
+        }
+
         $data = $this->courseCache->getCourseDetail($id);
 
         if ($data === null) {
