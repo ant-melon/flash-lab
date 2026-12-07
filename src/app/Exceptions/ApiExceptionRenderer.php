@@ -8,6 +8,7 @@ use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Exceptions\InvalidSignatureException;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
@@ -55,10 +56,14 @@ final class ApiExceptionRenderer
 
         // ── 分支 2：参数校验失败，要把字段级错误带出去 ──
         // Laravel 的 ValidationException 已经带了 errors()，前端表单需要它。
+        //
+        // message 不直接用 $e->getMessage()：那是 Laravel 的 summarize() 产物，
+        // 会把第一条错误和 "(and 1 more error)" 拼在一起，中文语境下很夹生。
+        // 这里自己组装，保证单条错误时就是一句干净的中文。
         if ($e instanceof ValidationException) {
             return $this->respond(
                 ErrorCode::VALIDATION_FAILED,
-                $e->getMessage(),
+                $this->summarizeValidation($e),
                 422,
                 $requestId,
                 ['errors' => $e->errors()],
@@ -86,6 +91,25 @@ final class ApiExceptionRenderer
             return $this->respond(ErrorCode::FORBIDDEN, '无权访问', 403, $requestId);
         }
 
+        // ── 分支 4.5：签名 URL 校验失败 ──
+        //
+        // 必须单独处理，因为它虽然是 HttpException（走分支 5 也能拿到 403），
+        // 但 message 是框架硬编码的英文 'Invalid signature.'（见
+        // Illuminate\Routing\Exceptions\InvalidSignatureException:14），
+        // 不透传成中文就会在中文环境里露出英文。
+        //
+        // 顺带把错误码归到 EBOOK_LINK_INVALID 而不是泛泛的 HTTP_403 ——
+        // 前端拿到这个码就知道该提示「链接已过期，请重新进入」，
+        // 而不是笼统的「无权访问」。
+        if ($e instanceof InvalidSignatureException) {
+            return $this->respond(
+                ErrorCode::EBOOK_LINK_INVALID,
+                '下载链接无效或已过期',
+                403,
+                $requestId,
+            );
+        }
+
         // ── 分支 5：其他带状态码的 HttpException（如 405、429）──
         // 保留原状态码，但错误码统一归到 HTTP_<code>，避免前端要为每个码写分支。
         if ($e instanceof HttpExceptionInterface) {
@@ -93,7 +117,7 @@ final class ApiExceptionRenderer
 
             return $this->respond(
                 'HTTP_'.$status,
-                $e->getMessage() !== '' ? $e->getMessage() : '请求无法完成',
+                $this->httpExceptionMessage($e, $status),
                 $status,
                 $requestId,
             );
@@ -110,6 +134,93 @@ final class ApiExceptionRenderer
             ['exception' => $e::class, 'message' => $e->getMessage()],
             includeContextInResponse: false,
         );
+    }
+
+    /**
+     * 把 HttpException 的文案转成中文。
+     *
+     * 为什么不直接透传 $e->getMessage()：
+     *   框架里有一批异常把英文文案硬编码在构造函数里（不走语言包），
+     *   例如 InvalidSignatureException: 'Invalid signature.'、
+     *   MalformedUrlException: 'Malformed URL.'。这类 message 透传出去
+     *   就会在中文界面里露英文。
+     *
+     * 策略：
+     *   1. 已知的硬编码英文按状态码映射成中文；
+     *   2. 其余（如 abort(429, '自定义中文)）保留原 message —— 那是开发者
+     *      自己写的中文，不该被覆盖；
+     *   3. 空 message 给通用兜底。
+     */
+    private function httpExceptionMessage(HttpExceptionInterface $e, int $status): string
+    {
+        $message = $e->getMessage();
+
+        // 框架硬编码的英文文案 → 中文
+        $known = [
+            'Invalid signature.'   => '下载链接无效或已过期',
+            'Malformed URL.'       => '请求地址格式不正确',
+            'This action is unauthorized.' => '无权执行该操作',
+            'Unauthenticated.'     => '未认证',
+        ];
+
+        if (isset($known[$message])) {
+            return $known[$message];
+        }
+
+        // 纯英文的 message（框架默认）按状态码兜底；
+        // 含中文的保留 —— 那是业务代码自己指定的。
+        if ($message === '' || ! preg_match('/\p{Han}/u', $message)) {
+            return match ($status) {
+                400     => '请求参数有误',
+                401     => '未认证',
+                403     => '无权访问',
+                404     => '请求的资源不存在',
+                405     => '请求方法不被允许',
+                409     => '操作冲突，请稍后重试',
+                429     => '请求过于频繁，请稍后重试',
+                default => $status >= 500 ? '服务器内部错误' : '请求无法完成',
+            };
+        }
+
+        return $message;
+    }
+
+    /**
+     * 组装校验失败的中文摘要。
+     *
+     * 为什么不直接用 ValidationException::getMessage()：
+     *   框架的 summarize() 逻辑是把第一条 message 和
+     *   "(and :count more error)" 拼起来（见 ValidationException.php:98）。
+     *   这个后缀是写死的英文占位串，不走语言包，中文环境下必然露出英文。
+     *
+     * 这里改成：
+     *   1 条错误  → 直接返回那一条（"课程不存在"）
+     *   N 条错误  → "课程不存在（另有 2 项不符合要求）"
+     *
+     * 始终返回第一项的具体原因，而不是笼统的"参数有误" ——
+     * 前端弹 toast 时，用户最需要知道的就是第一个拦路的原因。
+     */
+    private function summarizeValidation(ValidationException $e): string
+    {
+        $messages = array_filter(
+            $e->errors(),
+            fn ($list) => is_array($list) && $list !== [],
+        );
+
+        if ($messages === []) {
+            return '提交的数据不符合要求';
+        }
+
+        // errors() 是 字段 => [错误...]，取第一条作为主因。
+        $first = (string) reset($messages)[0];
+
+        $total = array_sum(array_map('count', $messages));
+
+        if ($total <= 1) {
+            return $first;
+        }
+
+        return $first . '（另有 ' . ($total - 1) . ' 项不符合要求）';
     }
 
     /**
