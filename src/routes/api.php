@@ -13,6 +13,17 @@ Route::prefix('v1')->group(function () {
     Route::get('/courses', [CourseController::class, 'index']);
     Route::get('/courses/{id}', [CourseController::class, 'show'])->whereNumber('id');
     Route::get('/ebooks/{id}', [EbookController::class, 'show'])->whereNumber('id');
+
+    /*
+     * 电子书下载：signed 中间件校验 HMAC 签名与 expires 参数。
+     * 这个路由只能由 EbookController::show() 生成的签名 URL 访问，
+     * 手写 /api/v1/ebooks/1/download 会因为没有 signature 而返回 403。
+     */
+    Route::get('/ebooks/{id}/download', [EbookController::class, 'download'])
+        ->whereNumber('id')
+        ->middleware('signed')
+        ->name('ebooks.download');
+
     Route::post('/progress', [ProgressController::class, 'store']);
     Route::get('/progress/{userId}/{courseId}', [ProgressController::class, 'show'])
         ->whereNumber(['userId', 'courseId']);
