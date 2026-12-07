@@ -25,3 +25,6 @@ benchmarks/results/*.log
 # ── 本地工具与 AI 工作目录 ──
 .workbuddy/
 .remember/
+
+# ── 本地文档（不纳入版本控制）──
+docs/
