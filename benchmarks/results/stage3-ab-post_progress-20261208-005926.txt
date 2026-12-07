@@ -1,0 +1,28 @@
+# 阶段3 进度写入 A/B 对照
+# 时间: 2026-12-08 00:59:26
+# 并发 100 / 时长 20s / 线程 4
+# 场景脚本: post_progress.lua
+# 起始负载(1min): 9.90
+
+ Container docker-app-1 Recreate 
+ Container docker-app-1 Recreated 
+ Container docker-app-1 Starting 
+ Container docker-app-1 Started 
+─────────────────────────────────────────────
+▶ A · 阶段1 基线（同步直写） （PROGRESS_ASYNC_ENABLED=false）
+      Latency   524.28ms   78.71ms 890.31ms   83.78%
+    Latency Distribution
+  Requests/sec:    144.90
+  MySQL 写入次数: 3009
+  >>> 吞吐 144.90 req/s   p50    p99 
+ Container docker-app-1 Recreate 
+ Container docker-app-1 Recreated 
+ Container docker-app-1 Starting 
+ Container docker-app-1 Started 
+─────────────────────────────────────────────
+▶ B · 阶段3（异步 + 合并窗口） （PROGRESS_ASYNC_ENABLED=true）
+      Latency   352.99ms   55.38ms 683.47ms   82.42%
+    Latency Distribution
+  Requests/sec:    231.36
+  MySQL 写入次数: 6
+  >>> 吞吐 231.36 req/s   p50    p99 

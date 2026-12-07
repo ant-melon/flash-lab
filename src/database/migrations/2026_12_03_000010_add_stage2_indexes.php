@@ -129,6 +129,7 @@ return new class extends Migration
             return DB::table('sqlite_master')
                 ->where('type', 'index')
                 ->where('name', $index)
+                ->where('tbl_name', $table)
                 ->exists();
         }
 

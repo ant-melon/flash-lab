@@ -6,9 +6,9 @@ FROM php:8.4-fpm-alpine
 # 切勿手动 ARG 覆盖并塞入 dpkg-dev：Alpine 的 dpkg-architecture 会调用
 # dpkg --print-architecture，而 Alpine 无真正 dpkg 二进制 -> pecl install 失败。
 RUN apk add --no-cache --virtual .build-deps $PHPIZE_DEPS linux-headers \
-    && apk add --no-cache libzip-dev libpng-dev jpeg-dev freetype-dev \
+    && apk add --no-cache libzip-dev libpng-dev jpeg-dev freetype-dev supervisor \
     && docker-php-ext-configure gd --with-freetype --with-jpeg \
-    && docker-php-ext-install -j$(nproc) pdo_mysql zip gd bcmath opcache \
+    && docker-php-ext-install -j$(nproc) pdo_mysql zip gd bcmath opcache pcntl \
     && pecl install redis \
     && docker-php-ext-enable redis \
     && apk del .build-deps \

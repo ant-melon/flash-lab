@@ -28,16 +28,45 @@ class Stage2IndexesMigrationTest extends TestCase
      *
      * 注意这里不用 RefreshDatabase —— 我们需要控制迁移的执行时机，
      * 由测试自己决定什么时候跑 up / down。
+     *
+     * ⚠️ 不能用「全库索引数 >= 6」来断言。阶段3 的两份迁移会改写阶段2
+     * 的成果（删掉 progress.idx_user_course_id、把 enrollments.idx_user_course
+     * 换成唯一索引），因此跑完全部迁移后阶段2 的六条只剩四条。
+     * 正确做法是只看「阶段2 的 down() 能否清理干净、up() 能否补齐」，
+     * 而不是数全库总共几条。
      */
     public function test_migration_is_idempotent(): void
     {
         Artisan::call('migrate', ['--force' => true]);
 
+        // 先回滚掉阶段2 这份迁移，回到「索引未建」的干净状态。
+        $this->rollbackStage2Indexes();
+
+        // 阶段3 会把 enrollments 的 (user_id, course_id) 换成唯一索引，
+        // 列组合不变、名字变了，因此它「接管」了阶段2 的这一条。
+        // 回滚阶段2 不会（也不该）删掉它 —— 那是阶段3 的资产。
+        $this->assertSame(
+            1,
+            $this->indexCount(),
+            '回滚阶段2 后只应剩下阶段3 接管的 enrollments 唯一索引',
+        );
+
+        // 只重跑阶段2 这一份 —— 不跑阶段3。
+        // 阶段3 会删掉 progress.idx_user_course_id（唯一键上线后它成了纯写负担），
+        // 如果连带跑了阶段3，「六条索引」这个断言就必然失败，但那不是回归。
+        Artisan::call('migrate', [
+            '--path'  => 'database/migrations/2026_12_03_000010_add_stage2_indexes.php',
+            '--force' => true,
+        ]);
+
         $countAfterFirst = $this->indexCount();
-        $this->assertGreaterThanOrEqual(6, $countAfterFirst, '首次迁移后索引数量不足');
+        $this->assertSame(6, $countAfterFirst, '首次迁移后应建出六条索引');
 
         // 再跑一次：应当识别出索引已存在并跳过，而不是报 Duplicate key name。
-        Artisan::call('migrate', ['--force' => true]);
+        Artisan::call('migrate', [
+            '--path'  => 'database/migrations/2026_12_03_000010_add_stage2_indexes.php',
+            '--force' => true,
+        ]);
 
         $this->assertSame(
             $countAfterFirst,
@@ -57,55 +86,111 @@ class Stage2IndexesMigrationTest extends TestCase
     {
         Artisan::call('migrate', ['--force' => true]);
 
-        $this->assertGreaterThanOrEqual(6, $this->indexCount());
+        $this->rollbackStage2Indexes();
 
-        // 只回滚最后一层（就是索引迁移）。
-        Artisan::call('migrate:rollback', ['--step' => 1, '--force' => true]);
-
+        // 同上：enrollments 的唯一索引由阶段3 接管，回滚阶段2 后它仍在。
         $this->assertSame(
-            0,
+            1,
             $this->indexCount(),
-            '回滚后仍有阶段2索引残留，down() 未正确清理',
+            '回滚阶段2 后应只剩阶段3 接管的 enrollments 唯一索引，不得有其它残留',
         );
+    }
+
+    /**
+     * 只回滚阶段2 的索引迁移，不影响其它迁移。
+     *
+     * 用直接在迁移表里定位的方式而不是 --step=1：后者假定阶段2 就是
+     * 最后一个迁移，一旦后面新增迁移，这里就会回滚错对象。
+     */
+    private function rollbackStage2Indexes(): void
+    {
+        $migration = '2026_12_03_000010_add_stage2_indexes';
+
+        if (! DB::table('migrations')->where('migration', $migration)->exists()) {
+            return;
+        }
+
+        Artisan::call('migrate:rollback', [
+            '--path'  => 'database/migrations/'.$migration.'.php',
+            '--force' => true,
+        ]);
     }
 
     /**
      * 统计阶段2 六条索引在当前库里实际存在的数量。
      *
-     * 按驱动分流，与迁移内部的 indexExists 保持同一套口径。
+     * 按「表 → 列组合」匹配而不是按索引名：阶段3 会把 enrollments 的
+     * idx_user_course 换成唯一索引（名字也变了），但「这条索引位」依然存在。
+     * 按名字数会把改名当成「索引消失」，制造假失败。
+     *
+     * 列顺序敏感：(user_id, course_id) 与 (course_id, user_id) 是不同的索引。
      */
     private function indexCount(): int
     {
-        $names = [
-            'idx_course_sort',
-            'idx_user_course_id',
-            'idx_user_course',
-            'uk_slug',
-            'idx_status_id',
-            'idx_course_status',
+        $expected = [
+            ['chapters',    ['course_id', 'sort_order']],
+            ['progress',    ['user_id', 'course_id', 'id']],
+            ['enrollments', ['user_id', 'course_id']],
+            ['courses',     ['slug']],
+            ['courses',     ['status', 'id']],
+            ['live_rooms',  ['course_id', 'status']],
         ];
 
-        $driver = DB::getDriverName();
+        // 表 => 已有的列组合集合
+        $actual = $this->indexedColumnSets();
+
         $found = 0;
-
-        foreach ($names as $name) {
-            if ($driver === 'sqlite') {
-                $exists = DB::table('sqlite_master')
-                    ->where('type', 'index')
-                    ->where('name', $name)
-                    ->exists();
-            } else {
-                $exists = DB::table('information_schema.STATISTICS')
-                    ->where('TABLE_SCHEMA', DB::getDatabaseName())
-                    ->where('INDEX_NAME', $name)
-                    ->exists();
-            }
-
-            if ($exists) {
+        foreach ($expected as [$table, $columns]) {
+            if (isset($actual[$table]) && in_array(implode(',', $columns), $actual[$table], true)) {
                 $found++;
             }
         }
 
         return $found;
+    }
+
+    /**
+     * 收集当前库所有索引的 (表 => [列组合字符串, ...])。
+     *
+     * @return array<string, list<string>>
+     */
+    private function indexedColumnSets(): array
+    {
+        $sets = [];
+
+        if (DB::getDriverName() === 'sqlite') {
+            foreach (DB::select("SELECT name, tbl_name FROM sqlite_master WHERE type='index'") as $idx) {
+                // sqlite 的列顺序要从 PRAGMA 里按 seqno 取，
+                // 直接读 sqlite_master.sql 会因为 DDL 格式差异而脆弱。
+                $cols = [];
+                foreach (DB::select('PRAGMA index_info('.DB::getPdo()->quote($idx->name).')') as $info) {
+                    $cols[(int) $info->seqno] = $info->name;
+                }
+                ksort($cols);
+                $sets[$idx->tbl_name][] = implode(',', $cols);
+            }
+
+            return $sets;
+        }
+
+        // MySQL：按 INDEX_NAME 分组、按 SEQ_IN_INDEX 排序才能还原列顺序。
+        $rows = DB::table('information_schema.STATISTICS')
+            ->where('TABLE_SCHEMA', DB::getDatabaseName())
+            ->orderBy('TABLE_NAME')
+            ->orderBy('INDEX_NAME')
+            ->orderBy('SEQ_IN_INDEX')
+            ->get(['TABLE_NAME', 'INDEX_NAME', 'COLUMN_NAME']);
+
+        foreach ($rows as $row) {
+            $sets[$row->TABLE_NAME][$row->INDEX_NAME][] = $row->COLUMN_NAME;
+        }
+
+        return array_map(
+            fn (array $byIndex) => array_values(array_map(
+                fn (array $cols) => implode(',', $cols),
+                $byIndex,
+            )),
+            $sets,
+        );
     }
 }

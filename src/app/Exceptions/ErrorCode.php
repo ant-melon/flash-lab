@@ -34,4 +34,9 @@ final class ErrorCode
     public const EBOOK_NOT_FOUND       = 'EBOOK_NOT_FOUND';       // 404
     public const EBOOK_FILE_MISSING    = 'EBOOK_FILE_MISSING';    // 404
     public const EBOOK_LINK_INVALID    = 'EBOOK_LINK_INVALID';    // 403（签名无效/过期）
+
+    // ── 选课 ──
+    public const ENROLLMENT_ALREADY_EXISTS = 'ENROLLMENT_ALREADY_EXISTS'; // 409
+    public const ENROLLMENT_BUSY           = 'ENROLLMENT_BUSY';           // 409（抢锁失败）
+    public const COURSE_FULL               = 'COURSE_FULL';               // 409（名额已满）
 }

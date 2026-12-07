@@ -43,6 +43,49 @@ services:
         condition: service_healthy
     networks: [edu-net]
 
+  # ──────────────────────────────────────────────────────────
+  # 队列消费者（阶段3 新增）
+  #
+  # 为什么单独一个服务而不是在 app 里跑 supervisor 管 php-fpm + worker：
+  #   1. 职责分离：web 容器只处理 HTTP，worker 容器只消费队列，
+  #      两者的扩缩容诉求完全不同（web 跟并发走，worker 跟积压量走）；
+  #   2. 故障隔离：worker 里一个任务 OOM 不会拖垮 php-fpm；
+  #   3. 压测时能单独观察 worker 的 CPU/内存，便于定位瓶颈。
+  #
+  # 复用 app 的镜像与代码挂载，但 CMD 不同（supervisord 而非 php-fpm）。
+  # ──────────────────────────────────────────────────────────
+  queue:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    command: ["/usr/bin/supervisord", "-c", "/etc/supervisord.conf"]
+    volumes:
+      - ../src:/var/www/html
+      - ./php-fpm/supervisord.conf:/etc/supervisord.conf:ro
+      - ./php-fpm/zz-flash-lab-opcache.ini:/usr/local/etc/php/conf.d/zz-flash-lab-opcache.ini:ro
+    environment:
+      APP_ENV: local
+      APP_DEBUG: "false"
+      APP_URL: http://localhost:8081
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_DATABASE: edu_lab
+      DB_USERNAME: root
+      DB_PASSWORD: ""
+      REDIS_CLIENT: phpredis
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      CACHE_STORE: redis
+      QUEUE_CONNECTION: redis
+      SESSION_DRIVER: redis
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks: [edu-net]
+
   mysql:
     image: mysql:8.4
     ports:
@@ -69,7 +112,19 @@ services:
     image: redis:7.4-alpine
     ports:
       - "6380:6379"   # 6379 被 deploy-redis 占用
-    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    # ⚠️ 淘汰策略从 allkeys-lru 改为 volatile-lru（阶段3 修正）
+    #
+    # 原因：阶段3 起 Redis 同时承担「缓存」和「队列」两个角色。
+    #   allkeys-lru 会在内存满时淘汰**任意** key，包括队列 key
+    #   （queues:default），导致任务凭空消失、进度数据静默丢失。
+    #
+    #   volatile-lru 只淘汰设置了 TTL 的 key。队列 key 没有 TTL，
+    #   因此永远不会被淘汰；缓存 key 都有 TTL，仍能正常淘汰。
+    #   这是 Redis 同时做缓存与队列时的标准配置。
+    #
+    # 注意：不选 noeviction，因为那样内存满后写操作会直接报错，
+    # 缓存写入失败会连带影响业务；volatile-lru 的降级更平滑。
+    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy volatile-lru
     volumes:
       - redis-data:/data
     healthcheck:

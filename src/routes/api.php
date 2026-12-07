@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\CourseController;
 use App\Http\Controllers\Api\EbookController;
+use App\Http\Controllers\Api\EnrollmentController;
 use App\Http\Controllers\Api\ProgressController;
 use Illuminate\Support\Facades\Route;
 
@@ -27,6 +28,14 @@ Route::prefix('v1')->group(function () {
     Route::post('/progress', [ProgressController::class, 'store']);
     Route::get('/progress/{userId}/{courseId}', [ProgressController::class, 'show'])
         ->whereNumber(['userId', 'courseId']);
+
+    /*
+     * 选课（阶段3 · 抢课原子性）。
+     *
+     * 重复选课返回 409 ENROLLMENT_ALREADY_EXISTS，不是 200 也不是 500 ——
+     * 「已经选过」是一个明确的业务结果，客户端要能区分它和「刚选成功」。
+     */
+    Route::post('/enrollments', [EnrollmentController::class, 'store']);
 });
 
 Route::get('/health', function () {
