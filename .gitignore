@@ -12,6 +12,7 @@
 # ── Laravel / PHP ──
 src/vendor/
 src/.env
+src/.env.testing
 src/.env.*.local
 src/storage/*.key
 src/storage/logs/*.log

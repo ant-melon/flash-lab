@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\BusinessException;
+use App\Exceptions\ErrorCode;
 use App\Http\Controllers\Controller;
 use App\Models\Course;
 use App\Services\CourseCacheService;
@@ -66,8 +68,15 @@ class CourseController extends Controller
                 ->with(['chapters' => fn ($q) => $q->orderBy('sort_order')])
                 ->find($id);
 
+            // 抛业务异常而不是就地 return，响应格式由 ApiExceptionRenderer 统一决定。
+            // 好处：以后要给 404 加 request_id、加日志、改文案，只改一处。
             if ($course === null) {
-                return response()->json(['message' => '课程不存在'], 404);
+                throw new BusinessException(
+                    ErrorCode::COURSE_NOT_FOUND,
+                    '课程不存在',
+                    404,
+                    ['course_id' => $id],
+                );
             }
 
             return response()->json(['data' => $course->toArray()]);
@@ -76,7 +85,12 @@ class CourseController extends Controller
         $data = $this->courseCache->getCourseDetail($id);
 
         if ($data === null) {
-            return response()->json(['message' => '课程不存在'], 404);
+            throw new BusinessException(
+                ErrorCode::COURSE_NOT_FOUND,
+                '课程不存在',
+                404,
+                ['course_id' => $id],
+            );
         }
 
         return response()->json(['data' => $data]);

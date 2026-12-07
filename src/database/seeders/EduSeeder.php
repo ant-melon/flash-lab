@@ -85,25 +85,36 @@ class EduSeeder extends Seeder
         $this->command?->info('电子书 50 OK');
 
         // 选课记录 20000 条
-        $enrollments = [];
+        // 同样改成分批边生成边插入，避免整数组驻留内存（原因见下方进度记录处）。
+        $batch = [];
         for ($i = 0; $i < 20000; $i++) {
-            $enrollments[] = [
+            $batch[] = [
                 'user_id' => ($i % 500) + 1,
                 'course_id' => $courseIds[$i % 200],
                 'status' => 1,
                 'enrolled_at' => now()->subDays($i % 90),
                 'created_at' => now(), 'updated_at' => now(),
             ];
+
+            if (count($batch) >= 1000) {
+                Enrollment::insert($batch);
+                $batch = [];
+            }
         }
-        foreach (array_chunk($enrollments, 1000) as $chunk) {
-            Enrollment::insert($chunk);
+        if ($batch !== []) {
+            Enrollment::insert($batch);
         }
         $this->command?->info('选课记录 20000 OK');
 
         // 进度记录 50000 条（阶段1 直接写库，无索引，压测时会成为瓶颈）
-        $progress = [];
+        //
+        // 【内存修复】原实现先把 50000 条塞进 $progress 数组再分批插入，
+        // 单个数组约占 100MB，加上 PDO 参数绑定，默认 128MB 的 memory_limit
+        // 直接爆掉（实测 fatal: Allowed memory size exhausted）。
+        // 改为「攒满一批就插入并清空」，峰值内存从 100MB 降到约 2MB。
+        $batch = [];
         for ($i = 0; $i < 50000; $i++) {
-            $progress[] = [
+            $batch[] = [
                 'user_id' => ($i % 500) + 1,
                 'course_id' => $courseIds[$i % 200],
                 'chapter_id' => ($i % 10) + 1,
@@ -111,9 +122,14 @@ class EduSeeder extends Seeder
                 'last_position' => ($i * 37) % 3600,
                 'created_at' => now()->subDays($i % 30), 'updated_at' => now(),
             ];
+
+            if (count($batch) >= 1000) {
+                Progress::insert($batch);
+                $batch = []; // 关键：及时释放，否则等同于原实现
+            }
         }
-        foreach (array_chunk($progress, 1000) as $chunk) {
-            Progress::insert($chunk);
+        if ($batch !== []) {
+            Progress::insert($batch);
         }
         $this->command?->info('进度记录 50000 OK');
 

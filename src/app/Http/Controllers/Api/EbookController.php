@@ -4,14 +4,14 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\BusinessException;
+use App\Exceptions\ErrorCode;
 use App\Http\Controllers\Controller;
 use App\Models\Ebook;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use Symfony\Component\HttpFoundation\StreamedResponse;
-use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 class EbookController extends Controller
 {
@@ -33,7 +33,12 @@ class EbookController extends Controller
         $ebook = Ebook::find($id);
 
         if ($ebook === null) {
-            return response()->json(['message' => '电子书不存在'], 404);
+            throw new BusinessException(
+                ErrorCode::EBOOK_NOT_FOUND,
+                '电子书不存在',
+                404,
+                ['ebook_id' => $id],
+            );
         }
 
         // 通过配置开关保留「阶段 1 行为」，便于对照实验与回滚。
@@ -80,12 +85,17 @@ class EbookController extends Controller
      *      若允许 ?path= 之类的入参，签名就形同虚设（签名只覆盖 URL，
      *      不覆盖你在方法体里拿来做业务决策的其他变量）。
      */
-    public function download(Request $request, int $id): StreamedResponse
+    public function download(int $id): StreamedResponse
     {
         $ebook = Ebook::find($id);
 
         if ($ebook === null) {
-            throw new NotFoundHttpException('电子书不存在');
+            throw new BusinessException(
+                ErrorCode::EBOOK_NOT_FOUND,
+                '电子书不存在',
+                404,
+                ['ebook_id' => $id],
+            );
         }
 
         $disk = Storage::disk('local');
@@ -93,8 +103,11 @@ class EbookController extends Controller
         // 文件不存在时给明确的 404，而不是让 download() 抛底层的异常。
         // 注意：本地种子数据只有元数据没有真实文件，直接用 id=1 测试会走到这里。
         if (! $disk->exists($ebook->file_key)) {
-            throw new NotFoundHttpException(
-                "电子书文件缺失：{$ebook->file_key}（当前环境仅有元数据，未上传实际文件）"
+            throw new BusinessException(
+                ErrorCode::EBOOK_FILE_MISSING,
+                '电子书文件缺失',
+                404,
+                ['ebook_id' => $id, 'file_key' => $ebook->file_key],
             );
         }
 
