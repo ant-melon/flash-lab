@@ -42,6 +42,24 @@ return [
             'driver' => 'session',
             'provider' => 'users',
         ],
+
+        /*
+        | 阶段3 · 弹幕鉴权用的临时 guard。
+        |
+        | driver 是自定义名字（registerHeaderTokenGuard() 里用 Auth::viaRequest
+        | 注册），不是框架内置的 session/token。它从 X-User-Id 请求头认人。
+        |
+        | ⚠️ 仅供本地教学/压测，无任何安全性。阶段4 做认证时删掉这里，
+        |    换成 sanctum guard 即可，频道鉴权处只需改 guards 配置。
+        |
+        | provider 仍然指 users：viaRequest 的回调自己查库，provider 只用于
+        | 少数需要它的地方（如 Auth::guard()->getProvider()），保持一致避免
+        | 出现「provider 未定义」的隐蔽报错。
+        */
+        'header-token' => [
+            'driver' => 'header-token',
+            'provider' => 'users',
+        ],
     ],
 
     /*

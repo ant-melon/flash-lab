@@ -1,0 +1,758 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>弹幕实时链路验证 · flash_lab 阶段3</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-2: #1f232c;
+    --border: #2a2f3a;
+    --text: #e6e8ec;
+    --text-dim: #8b93a3;
+    --accent: #4c8dff;
+    --ok: #3ddc84;
+    --warn: #ffb020;
+    --err: #ff5c5c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 20px;
+    background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  h1 { font-size: 17px; margin: 0 0 4px; font-weight: 600; }
+  .sub { color: var(--text-dim); font-size: 12px; margin-bottom: 18px; }
+  .wrap { max-width: 940px; margin: 0 auto; display: grid; gap: 14px; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px 16px;
+  }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  label { color: var(--text-dim); font-size: 12px; }
+  input {
+    background: var(--panel-2); border: 1px solid var(--border);
+    color: var(--text); border-radius: 6px; padding: 7px 10px;
+    font: inherit; font-size: 13px;
+  }
+  input:focus { outline: none; border-color: var(--accent); }
+  input.w-sm { width: 88px; }
+  input.w-lg { flex: 1; min-width: 200px; }
+  button {
+    background: var(--accent); color: #fff; border: 0;
+    border-radius: 6px; padding: 7px 14px;
+    font: inherit; font-size: 13px; cursor: pointer;
+  }
+  button:hover { filter: brightness(1.1); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.ghost { background: var(--panel-2); border: 1px solid var(--border); }
+
+  /* 连接状态灯 */
+  .status { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-dim); }
+  .dot.on  { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .dot.off { background: var(--err); }
+  .dot.wait { background: var(--warn); animation: pulse .9s infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
+
+  /* 弹幕流 */
+  #stream {
+    height: 260px; overflow-y: auto;
+    background: var(--panel-2); border-radius: 8px;
+    padding: 10px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .msg {
+    display: flex; gap: 8px; align-items: baseline;
+    font-size: 13px; padding: 3px 0;
+    animation: slideIn .22s ease-out;
+  }
+  @keyframes slideIn { from { opacity: 0; transform: translateY(6px); } }
+  .msg .who { color: var(--accent); flex-shrink: 0; }
+  .msg .txt { flex: 1; word-break: break-all; }
+  .msg .lat { color: var(--text-dim); font-size: 11px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+  .msg .lat.good { color: var(--ok); }
+  .msg .lat.bad  { color: var(--err); }
+  .msg.local .who { color: var(--warn); }
+
+  /* 延迟统计 */
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; }
+  .stat {
+    background: var(--panel-2); border-radius: 8px; padding: 10px 12px;
+  }
+  .stat .k { color: var(--text-dim); font-size: 11px; margin-bottom: 3px; }
+  .stat .v { font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat .v small { font-size: 11px; font-weight: 400; color: var(--text-dim); }
+  .verdict {
+    margin-top: 10px; padding: 9px 12px; border-radius: 7px;
+    font-size: 12.5px; border: 1px solid var(--border); background: var(--panel-2);
+  }
+  .verdict.pass { border-color: var(--ok); color: var(--ok); }
+  .verdict.fail { border-color: var(--err); color: var(--err); }
+  #log {
+    height: 90px; overflow-y: auto; font-size: 11.5px;
+    font-family: ui-monospace, Menlo, monospace; color: var(--text-dim);
+    background: var(--panel-2); border-radius: 7px; padding: 8px 10px;
+    white-space: pre-wrap; word-break: break-all;
+  }
+  .hint { color: var(--text-dim); font-size: 11.5px; margin-top: 8px; }
+  code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-size: 11.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div>
+    <h1>弹幕实时链路验证</h1>
+    <div class="sub">
+      验证 <code>POST /api/v1/live-rooms/{id}/barrages</code> → 队列 → Reverb → WebSocket 的端到端延迟。
+      验收标准：<strong>&lt; 500ms</strong>
+    </div>
+  </div>
+
+  <!-- 连接参数 -->
+  <div class="panel">
+    <div class="row" style="margin-bottom: 12px;">
+      <div class="status">
+        <span class="dot" id="dot"></span>
+        <span id="statusText">未连接</span>
+      </div>
+      <div style="flex:1"></div>
+      <button id="btnConnect">连接</button>
+      <button id="btnDisconnect" class="ghost" disabled>断开</button>
+    </div>
+
+    <div class="row">
+      <label for="userId">用户 ID</label>
+      <input id="userId" class="w-sm" type="number" value="1" min="1">
+      <label for="roomId">房间 ID</label>
+      <input id="roomId" class="w-sm" type="number" value="1" min="1">
+      <span class="hint" style="margin:0;">
+        默认 user 1 / room 1（user 1 已选 course 1，room 1 属于 course 1）
+      </span>
+    </div>
+  </div>
+
+  <!-- 发弹幕 -->
+  <div class="panel">
+    <div class="row">
+      <input id="content" class="w-lg" type="text" maxlength="100"
+             placeholder="输入弹幕内容，回车发送" disabled>
+      <button id="btnSend" disabled>发送</button>
+      <button id="btnBurst" class="ghost" disabled title="连发 20 条用于统计延迟分布">连发 20 条</button>
+    </div>
+    <div class="hint">
+      发送走 HTTP（带 <code>X-User-Id</code> 请求头），接收走 WebSocket 私有频道
+      <code>private-live-room.{roomId}</code>。延迟 = 发请求前 → 收到广播。
+    </div>
+  </div>
+
+  <!-- 弹幕流 -->
+  <div class="panel">
+    <div class="row" style="margin-bottom: 9px;">
+      <strong style="font-size:13px;">收到的弹幕</strong>
+      <div style="flex:1"></div>
+      <button id="btnClear" class="ghost" style="padding:4px 10px;font-size:12px;">清空</button>
+    </div>
+    <div id="stream"></div>
+  </div>
+
+  <!-- 延迟统计 -->
+  <div class="panel">
+    <div class="stats">
+      <div class="stat"><div class="k">样本数</div><div class="v" id="sCount">0</div></div>
+      <div class="stat"><div class="k">平均延迟</div><div class="v" id="sAvg">—<small> ms</small></div></div>
+      <div class="stat"><div class="k">P50</div><div class="v" id="sP50">—<small> ms</small></div></div>
+      <div class="stat"><div class="k">P95</div><div class="v" id="sP95">—<small> ms</small></div></div>
+      <div class="stat"><div class="k">最大</div><div class="v" id="sMax">—<small> ms</small></div></div>
+    </div>
+    <div class="verdict" id="verdict">发送至少 5 条弹幕后给出判定</div>
+  </div>
+
+  <!-- 日志 -->
+  <div class="panel">
+    <div style="font-size:12px;color:var(--text-dim);margin-bottom:7px;">调试日志</div>
+    <div id="log"></div>
+  </div>
+
+</div>
+
+<!--
+  用 CDN 版 pusher-js 而不是装 laravel-echo + npm 构建链：
+  Reverb 实现的是 Pusher 协议，pusher-js 可以直接连，
+  Echo 只是它的上层封装（多一层「Laravel 风格 API」的糖）。
+  本页目的是验证协议与延迟，直接用底层库反而少一层变量，
+  也省掉整个 Node 构建流程。
+-->
+<script src="https://cdn.jsdelivr.net/npm/pusher-js@8.4.0/dist/web/pusher.min.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  // ─────────────────────────────────────────────────────────
+  // 配置
+  // ─────────────────────────────────────────────────────────
+
+  // 浏览器视角的 Reverb 地址。
+  //
+  // ⚠️ 这是本节最容易踩的坑：这里必须用宿主机映射端口 6001，
+  //    不是容器内部的 8080。后端 .env 里 REVERB_HOST=reverb:8080 是
+  //    「PHP 进程 → Reverb」的地址（容器网络内），而浏览器在宿主机上，
+  //    看不到 docker 的服务名，也连不到容器内部端口。
+  //
+  //    两者混用的典型症状：发弹幕接口返回 202、队列日志显示推送成功，
+  //    但页面一条都收不到，且服务端完全无报错 —— 因为消息确实推给了
+  //    Reverb，只是没有任何客户端连着它。
+  const REVERB_HOST = 'localhost';
+  const REVERB_PORT = 6001;
+  const REVERB_KEY  = 'cwm383crbhsx2lp96nnw';   // 与 .env 的 REVERB_APP_KEY 一致
+
+  // ─────────────────────────────────────────────────────────
+  // DOM
+  // ─────────────────────────────────────────────────────────
+  const $ = (id) => document.getElementById(id);
+  const elDot = $('dot'), elStatusText = $('statusText');
+  const elUserId = $('userId'), elRoomId = $('roomId');
+  const elContent = $('content');
+  const elStream = $('stream'), elLog = $('log');
+  const btnConnect = $('btnConnect'), btnDisconnect = $('btnDisconnect');
+  const btnSend = $('btnSend'), btnBurst = $('btnBurst'), btnClear = $('btnClear');
+
+  // ─────────────────────────────────────────────────────────
+  // 状态
+  // ─────────────────────────────────────────────────────────
+
+  let pusher = null;
+  let channel = null;
+
+  // 待配对的消息：message_id → 发送前的时间戳(performance.now())。
+  //
+  // 为什么用 performance.now() 而不是 Date.now()：
+  //   performance.now() 是单调时钟，不受系统时间调整（NTP 校时、
+  //   用户手动改时间）影响，测短间隔时更准。
+  //
+  // 为什么不用服务端返回的 sent_at_ms 直接算：
+  //   那是服务端时钟，浏览器是本地时钟，两者没有同步，相减可能为负。
+  //   用「本地发出 → 本地收到」的差值才是真实的往返延迟。
+  //   sent_at_ms 仍然有用：可以算出「服务端处理耗时」这一段，
+  //   但需要先估算时钟偏差，本页不做这件事。
+  const pending = new Map();
+
+  // 「广播抢跑」暂存：message_id → 广播到达的时刻。
+  //
+  // 用于处理「广播比 HTTP 响应先到」的竞态（详见 sendOne 里的说明）。
+  // 广播 handler 在 pending 里找不到对应项时，先在这里记下到达时刻，
+  // 等 HTTP 响应回来、拿到 message_id 时再回填计算延迟。
+  //
+  // 用 Map 而不是普通对象：message_id 是 UUID 字符串，用对象会因为
+  // 原型链问题（__proto__ 之类的键）产生意外行为，虽然这里不会出现，
+  // 但统一用 Map 更稳。
+  const earlyArrivals = new Map();
+
+  // 延迟样本（毫秒）
+  const samples = [];
+
+  // ─────────────────────────────────────────────────────────
+  // 工具
+  // ─────────────────────────────────────────────────────────
+
+  function log(msg) {
+    const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    elLog.textContent += `[${t}] ${msg}\n`;
+    elLog.scrollTop = elLog.scrollHeight;
+  }
+
+  function setStatus(state, text) {
+    elDot.className = 'dot' + (state ? ' ' + state : '');
+    elStatusText.textContent = text;
+  }
+
+  // 量化到 0.1ms，避免 P50/P95 出现 12.700000000000001 这种噪音
+  const round1 = (n) => Math.round(n * 10) / 10;
+
+  function percentile(sorted, p) {
+    if (sorted.length === 0) return null;
+    // 最近秩法（nearest-rank）：取第 ceil(p/100 * n) 个。
+    // 样本量小（几十个）时，它比线性插值更贴近「实际会遇到的延迟」，
+    // 不会因为插值造出一个不存在的漂亮数字。
+    const idx = Math.ceil((p / 100) * sorted.length) - 1;
+    return sorted[Math.max(0, Math.min(idx, sorted.length - 1))];
+  }
+
+  function renderStats() {
+    const n = samples.length;
+    $('sCount').textContent = n;
+
+    if (n === 0) {
+      ['sAvg', 'sP50', 'sP95', 'sMax'].forEach((id) => {
+        $(id).innerHTML = '—<small> ms</small>';
+      });
+      return;
+    }
+
+    const sorted = [...samples].sort((a, b) => a - b);
+    const avg = samples.reduce((a, b) => a + b, 0) / n;
+
+    $('sAvg').innerHTML = round1(avg) + '<small> ms</small>';
+    $('sP50').innerHTML = round1(percentile(sorted, 50)) + '<small> ms</small>';
+    $('sP95').innerHTML = round1(percentile(sorted, 95)) + '<small> ms</small>';
+    $('sMax').innerHTML = round1(sorted[sorted.length - 1]) + '<small> ms</small>';
+
+    const elVerdict = $('verdict');
+
+    if (n < 5) {
+      elVerdict.className = 'verdict';
+      elVerdict.textContent = `已收集 ${n} 个样本，至少 5 个才能判定`;
+      return;
+    }
+
+    // 判定用 P95 而不是平均值。
+    //
+    // 平均值会被个别极快/极慢的样本摊平，掩盖长尾 —— 而用户体感不好
+    // 恰恰是由长尾决定的（100 条里 5 条卡顿，用户就会觉得"这弹幕很卡"）。
+    // P95 < 500ms 意味着 95% 的弹幕都在 500ms 内到达，才符合验收口径。
+    const p95 = percentile(sorted, 95);
+
+    if (p95 < 500) {
+      elVerdict.className = 'verdict pass';
+      elVerdict.textContent = `✓ 通过：P95 = ${round1(p95)}ms < 500ms（${n} 个样本）`;
+    } else {
+      elVerdict.className = 'verdict fail';
+      elVerdict.textContent = `✗ 未达标：P95 = ${round1(p95)}ms ≥ 500ms（${n} 个样本）`;
+    }
+  }
+
+  /**
+   * 渲染一条弹幕。
+   *
+   * ⚠️ 安全要点：用户内容一律用 textContent 写入，绝不拼 innerHTML。
+   *    弹幕是典型的「不可信输入」——谁都能发。如果用 innerHTML，
+   *    一条 <img src=x onerror=...> 就能在别人浏览器里执行脚本，
+   *    拿到登录态。服务端不做转义（那是渲染层的责任，见
+   *    BarrageController 里"不在这里做 HTML 转义"的说明），
+   *    所以渲染端必须守住这一关。
+   */
+  function renderMessage(data, latencyMs, isLocal) {
+    const row = document.createElement('div');
+    row.className = 'msg' + (isLocal ? ' local' : '');
+
+    const who = document.createElement('span');
+    who.className = 'who';
+    who.textContent = (data.user_name || '匿名') + (isLocal ? '（我）' : '') + '：';
+
+    const txt = document.createElement('span');
+    txt.className = 'txt';
+    txt.textContent = data.content;
+
+    const lat = document.createElement('span');
+    lat.className = 'lat';
+    if (latencyMs !== null && latencyMs !== undefined) {
+      lat.textContent = round1(latencyMs) + ' ms';
+      lat.classList.add(latencyMs < 500 ? 'good' : 'bad');
+    } else {
+      lat.textContent = '— ms';
+    }
+
+    row.appendChild(who);
+    row.appendChild(txt);
+    row.appendChild(lat);
+
+    // 新消息插到顶部，方便观察最新一条
+    elStream.insertBefore(row, elStream.firstChild);
+
+    // 只保留最近 200 条 DOM，避免长时间连发把页面拖慢
+    while (elStream.children.length > 200) {
+      elStream.removeChild(elStream.lastChild);
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // 连接
+  // ─────────────────────────────────────────────────────────
+
+  function connect() {
+    if (pusher) return;
+
+    const userId = parseInt(elUserId.value, 10) || 1;
+    const roomId = parseInt(elRoomId.value, 10) || 1;
+
+    setStatus('wait', '连接中…');
+    log(`连接 ${REVERB_HOST}:${REVERB_PORT}（key=${REVERB_KEY.slice(0, 6)}…）`);
+
+    pusher = new Pusher(REVERB_KEY, {
+      wsHost: REVERB_HOST,
+      wsPort: REVERB_PORT,
+      wssPort: REVERB_PORT,
+      forceTLS: false,      // 本地开发走明文 ws；线上必须 true 且用 443
+      enabledTransports: ['ws', 'wss'],
+
+      // 关掉集群模式：Pusher 云服务需要 cluster，Reverb 是自托管不需要。
+      // 不设这个会报 "Cluster not specified"，是自连接 Reverb 最常见的错。
+      cluster: '',
+
+      // ── 自定义鉴权 ──
+      //
+      // 私有频道订阅前，pusher-js 会请求 /broadcasting/auth 换一个签名串。
+      // 默认的 authorizer 走 Pusher 云服务，且无法加自定义请求头，
+      // 所以必须自己实现，把 X-User-Id 带上 —— 否则后端拿不到身份，
+      // 鉴权回调返回 null，表现是「所有私有频道 403」。
+      //
+      // 注意这里用 POST 且 body 是 application/x-www-form-urlencoded，
+      // 这是 Laravel 的 /broadcasting/auth 期望的格式（它读 $request->channel_name
+      // 和 $request->socket_id），换成 JSON 会读不到参数。
+      authorizer: function (channel) {
+        return {
+          authorize: function (socketId, callback) {
+            const body = new URLSearchParams({
+              socket_id: socketId,
+              channel_name: channel.name,
+            });
+
+            fetch('/broadcasting/auth', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'X-User-Id': String(userId),
+                // 带 Accept: application/json，让后端走统一异常渲染器，
+                // 403 时能拿到 { error: { code, message } } 而不是 HTML 错误页
+                'Accept': 'application/json',
+              },
+              body: body.toString(),
+            })
+              .then(function (res) {
+                if (res.ok) return res.json();
+
+                // 把后端的业务错误码捞出来，便于定位是「没选课」还是「没登录」
+                return res.json().then(function (payload) {
+                  const code = (payload && payload.error && payload.error.code) || res.status;
+                  const msg = (payload && payload.error && payload.error.message) || res.statusText;
+                  throw new Error(code + '：' + msg);
+                }).catch(function () {
+                  throw new Error('HTTP ' + res.status);
+                });
+              })
+              .then(function (data) {
+                log('鉴权通过：' + channel.name);
+                // ⚠️ pasher-js 的 authorizer 回调协议：第二个参数必须是
+                //    { auth: '...' } 这样的**对象**，不能直接传 auth 字符串。
+                //
+                //    传字符串的话 pusher-js 内部取 data.auth 得到 undefined，
+                //    JSON 序列化时这个字段被丢掉，最终发出的 subscribe 帧是
+                //    {"event":"pusher:subscribe","data":{"channel":"..."}}
+                //    —— 没有 auth 字段。Reverb 收到后验签失败，回
+                //    4009 Connection is unauthorized。
+                //
+                //    这个坑的迷惑性在于：鉴权接口返回 200、回调也"成功"执行了，
+                //    前端日志看起来一切正常，只有 Reverb 侧报鉴权失败。
+                //    pusher-js 不校验回调参数类型，也不报错。
+                callback(null, { auth: data.auth });
+              })
+              .catch(function (err) {
+                log('鉴权失败：' + err.message);
+                setStatus('off', '鉴权失败：' + err.message);
+                callback(err, null);
+              });
+          },
+        };
+      },
+    });
+
+    pusher.connection.bind('connected', function () {
+      setStatus('on', '已连接（socket_id=' + pusher.connection.socket_id + '）');
+      log('WebSocket 已建立');
+
+      btnConnect.disabled = true;
+      btnDisconnect.disabled = false;
+      elContent.disabled = false;
+      btnSend.disabled = false;
+      btnBurst.disabled = false;
+      elUserId.disabled = true;
+      elRoomId.disabled = true;
+    });
+
+    pusher.connection.bind('disconnected', function () {
+      setStatus('off', '连接已断开');
+      log('WebSocket 断开');
+    });
+
+    pusher.connection.bind('unavailable', function () {
+      setStatus('off', '无法连接 Reverb');
+      log('Reverb 不可达：确认容器在跑、端口 ' + REVERB_PORT + ' 已映射');
+    });
+
+    pusher.connection.bind('error', function (err) {
+      log('连接错误：' + JSON.stringify(err));
+    });
+
+    // ── 订阅私有频道 ──
+    //
+    // 频道名 'private-live-room.' + roomId：pusher-js 会在名字前自动加
+    // 'private-' 前缀吗？不会 —— 这里是显式写全的。
+    // 后端 Broadcast::channel('live-room.{roomId}') 注册的模式，实际频道名
+    // 由 PrivateChannel 生成，会在前面补 'private-'，最终是
+    // 'private-live-room.1'。三处（事件、频道注册、前端订阅）必须一致。
+    channel = pusher.subscribe('private-live-room.' + roomId);
+
+    channel.bind('pusher:subscription_succeeded', function () {
+      log('频道订阅成功：' + channel.name);
+      setStatus('on', '已连接并订阅 ' + channel.name);
+    });
+
+    channel.bind('pusher:subscription_error', function (status) {
+      log('订阅失败：' + JSON.stringify(status));
+      setStatus('off', '订阅被拒绝（是否已选课？）');
+    });
+
+    // ── 收到弹幕 ──
+    //
+    // 事件名 'barrage.sent' 对应 BarrageSent::broadcastAs()。
+    // 不写 broadcastAs 的话默认是类全名 'App\\Events\\BarrageSent'，
+    // 前端绑定时要写一长串带反斜杠的字符串，容易出错。
+    channel.bind('barrage.sent', function (data) {
+      const now = performance.now();
+      const start = pending.get(data.message_id);
+      let latency = null;
+
+      if (start !== undefined) {
+        // 常规路径：HTTP 响应先到、已登记，直接算延迟
+        latency = now - start;
+        pending.delete(data.message_id);
+        samples.push(latency);
+        renderStats();
+      } else {
+        // 广播抢跑：HTTP 响应还没回来，拿不到 t0。
+        // 先把到达时刻记下来，等 sendOne 那边登记时回填计算。
+        //
+        // 注意这里不能凭空造一个 latency —— 没有 t0 就算不出真实延迟。
+        // 强行用 now 当结果会得到一个虚低的数字（因为漏掉了整个 HTTP 上行），
+        // 那比不统计更糟：会让人误以为链路很快。
+        earlyArrivals.set(data.message_id, now);
+
+        // 5 秒后仍未配对说明这条不是本页发出的（别人发的弹幕），
+        // 或者 HTTP 请求失败了。清掉避免 Map 无限增长。
+        setTimeout(function () {
+          earlyArrivals.delete(data.message_id);
+        }, 5000);
+      }
+
+      // 判断是否是自己发的，用于高亮。这里比对 user_id 而不是 user_name ——
+      // 昵称可能重复，id 才是唯一标识。
+      const isLocal = String(data.user_id) === String(userId);
+
+      renderMessage(data, latency, isLocal);
+
+      log(
+        isLocal
+          ? `收到自己的弹幕 ${data.message_id.slice(0, 8)}… 延迟 ${latency === null ? '—' : round1(latency)}ms`
+          : `收到 ${data.user_name} 的弹幕 ${data.message_id.slice(0, 8)}…`
+      );
+    });
+  }
+
+  function disconnect() {
+    if (!pusher) return;
+
+    if (channel) {
+      channel.unbind_all();
+      pusher.unsubscribe(channel.name);
+      channel = null;
+    }
+
+    pusher.disconnect();
+    pusher = null;
+
+    setStatus('', '未连接');
+    log('已主动断开');
+
+    btnConnect.disabled = false;
+    btnDisconnect.disabled = true;
+    elContent.disabled = true;
+    btnSend.disabled = true;
+    btnBurst.disabled = true;
+    elUserId.disabled = false;
+    elRoomId.disabled = false;
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // 发送
+  // ─────────────────────────────────────────────────────────
+
+  /**
+   * 发一条弹幕。
+   *
+   * @returns {Promise<number|null>} 服务端受理耗时（ms），失败返回 null
+   */
+  async function sendOne(text) {
+    const userId = parseInt(elUserId.value, 10) || 1;
+    const roomId = parseInt(elRoomId.value, 10) || 1;
+
+    // 计时起点放在 fetch 之前 —— 这才是用户感知的延迟：
+    // 从"我按下回车"到"弹幕出现在屏幕上"。
+    //
+    // 如果只在 HTTP 响应回来后才开始计时，测出来的就只是
+    // "广播链路的延迟"，漏掉了请求上行这一段，会比真实体感偏乐观。
+    const t0 = performance.now();
+
+    try {
+      const res = await fetch(`/api/v1/live-rooms/${roomId}/barrages`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-User-Id': String(userId),
+          'Accept': 'application/json',
+        },
+        body: JSON.stringify({ content: text }),
+      });
+
+      const payload = await res.json().catch(function () { return null; });
+
+      if (res.status !== 202) {
+        const code = (payload && payload.error && payload.error.code) || 'HTTP_' + res.status;
+        const msg = (payload && payload.error && payload.error.message) || '未知错误';
+        log(`发送失败 [${code}] ${msg}`);
+        return null;
+      }
+
+      const data = payload.data;
+      const acceptedMs = performance.now() - t0;
+
+      // ── 登记待配对（含竞态补记） ──
+      //
+      // 正常顺序：fetch 返回 message_id → 登记 → 广播到达 → 配对成功。
+      //
+      // 但存在一条更快的路径：广播可能比 HTTP 响应先到浏览器。
+      // 这不是异常，而是设计使然 —— 接口在 dispatch 后就返回 202，
+      // 而 dispatch 只是入队；广播则由 realtime worker 消费后推送。
+      // 两者是并行的，谁先到达完全取决于当时队列和网络的状态。
+      // 实测端到端 ~40ms、HTTP 往返 ~60ms 时，广播经常抢跑。
+      //
+      // 抢跑的后果：广播 handler 里 pending.get(message_id) 取不到值，
+      // 这条的延迟就被漏计（样本数少一个，但弹幕本身照常显示）。
+      // 连发 20 条时能稳定漏 1-3 条，正好是那些抢跑的。
+      //
+      // 修法：用一个「早到暂存」表。广播 handler 在 pending 里找不到时，
+      // 先把到达时刻记到 earlyArrivals，等这里登记时再回填计算。
+      if (!pending.has(data.message_id) && earlyArrivals.has(data.message_id)) {
+        // 广播抢跑了：用它的到达时刻直接算延迟
+        const arrivedAt = earlyArrivals.get(data.message_id);
+        earlyArrivals.delete(data.message_id);
+
+        const latency = arrivedAt - t0;
+        samples.push(latency);
+        renderStats();
+        log(`⚠ ${data.message_id.slice(0, 8)}… 广播先于 HTTP 响应到达，延迟 ${round1(latency)}ms（已补记）`);
+
+        // 已补记过，不再进 pending（避免 5 秒后误报"未收到广播"）
+        return round1(acceptedMs);
+      }
+
+      // 登记待配对：广播到达时用它计算端到端延迟
+      pending.set(data.message_id, t0);
+
+      // 5 秒还没收到广播就清理，避免 Map 无限增长。
+      // 正常情况 500ms 内就该到了，5 秒是 10 倍余量 ——
+      // 真丢了说明链路有问题，日志里留个痕迹便于排查。
+      setTimeout(function () {
+        if (pending.delete(data.message_id)) {
+          log(`⚠ ${data.message_id.slice(0, 8)}… 5 秒内未收到广播（广播丢失？）`);
+        }
+      }, 5000);
+
+      return round1(acceptedMs);
+    } catch (err) {
+      log('发送异常：' + err.message);
+      return null;
+    }
+  }
+
+  async function send() {
+    const text = elContent.value.trim();
+    if (text === '') return;
+
+    btnSend.disabled = true;
+    const acceptedMs = await sendOne(text);
+    btnSend.disabled = false;
+
+    if (acceptedMs !== null) {
+      log(`已受理（HTTP 耗时 ${acceptedMs}ms）`);
+      elContent.value = '';
+      elContent.focus();
+    }
+  }
+
+  /**
+   * 连发 20 条，用于统计延迟分布。
+   *
+   * 逐条串行发送而不是 Promise.all 并发：并发会让 20 个请求同时挤在
+   * 队列前，测出的是"极限压力下的延迟"，而验收标准关心的是
+   * 正常使用时的延迟。串行更贴近真实交互（人不会 20 条同时发）。
+   *
+   * 若要看压测表现，应该用独立的压测脚本打 API，不是用这个页面。
+   */
+  async function burst() {
+    btnBurst.disabled = true;
+
+    const total = 20;
+    for (let i = 1; i <= total; i++) {
+      const ok = await sendOne(`压测消息 #${i} ${Math.random().toString(36).slice(2, 6)}`);
+      if (ok === null) {
+        log(`第 ${i} 条失败，中止连发`);
+        break;
+      }
+      // 120ms 间隔。
+      //
+      // 这个值不能随意调小：后端限流是 30 次/10 秒，20 条必须落在同一个
+      // 10 秒窗口之外才安全。60ms 间隔时 20 条只需 1.2 秒，看起来远离
+      // 上限，但实测会偶发丢 1-4 条 —— 因为窗口是滑动的，上一次测试
+      // 残留的计数会占掉额度，加上每次 fetch 的抖动，就容易踩线。
+      //
+      // 120ms × 20 = 2.4 秒，留出足够余量，同时仍然快得不像"人为控速"。
+      await new Promise(function (r) { setTimeout(r, 120); });
+    }
+
+    btnBurst.disabled = false;
+    log(`连发完成，等待广播回传…`);
+  }
+
+  // ─────────────────────────────────────────────────────────
+  // 事件绑定
+  // ─────────────────────────────────────────────────────────
+
+  btnConnect.addEventListener('click', connect);
+  btnDisconnect.addEventListener('click', disconnect);
+  btnSend.addEventListener('click', send);
+  btnBurst.addEventListener('click', burst);
+
+  btnClear.addEventListener('click', function () {
+    elStream.textContent = '';
+    samples.length = 0;
+    pending.clear();
+    earlyArrivals.clear();
+    renderStats();
+    $('verdict').className = 'verdict';
+    $('verdict').textContent = '发送至少 5 条弹幕后给出判定';
+    log('已清空弹幕与统计');
+  });
+
+  // 回车发送
+  elContent.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.isComposing) {
+      // isComposing 检查很重要：中文输入法打字时按回车是「确认候选词」，
+      // 不判断会把拼音直接发出去 —— 这是中文场景必踩的坑。
+      e.preventDefault();
+      send();
+    }
+  });
+
+  // 页面关闭时断开，避免 Reverb 侧残留幽灵连接
+  window.addEventListener('beforeunload', function () {
+    if (pusher) pusher.disconnect();
+  });
+
+  renderStats();
+  log('就绪。点「连接」开始（需先启动 reverb 容器）。');
+})();
+</script>
+</body>
+</html>

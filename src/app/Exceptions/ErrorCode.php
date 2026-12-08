@@ -39,4 +39,8 @@ final class ErrorCode
     public const ENROLLMENT_ALREADY_EXISTS = 'ENROLLMENT_ALREADY_EXISTS'; // 409
     public const ENROLLMENT_BUSY           = 'ENROLLMENT_BUSY';           // 409（抢锁失败）
     public const COURSE_FULL               = 'COURSE_FULL';               // 409（名额已满）
+
+    // ── 直播 / 弹幕（阶段3 · ③）──
+    public const LIVE_ROOM_NOT_FOUND = 'LIVE_ROOM_NOT_FOUND';    // 404
+    public const RATE_LIMITED        = 'RATE_LIMITED';           // 429（弹幕刷屏保护）
 }

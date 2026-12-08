@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\BarrageController;
 use App\Http\Controllers\Api\CourseController;
 use App\Http\Controllers\Api\EbookController;
 use App\Http\Controllers\Api\EnrollmentController;
@@ -36,6 +37,26 @@ Route::prefix('v1')->group(function () {
      * 「已经选过」是一个明确的业务结果，客户端要能区分它和「刚选成功」。
      */
     Route::post('/enrollments', [EnrollmentController::class, 'store']);
+
+    /*
+     * 直播弹幕（阶段3 · ③ 实时消息）。
+     *
+     * 发送走 HTTP（这条路由），接收走 Reverb 的 WebSocket 私有频道
+     * private-live-room.{roomId}（见 routes/channels.php）。
+     *
+     * 为什么发送不直接用 WebSocket 双向通道：
+     *   1. 鉴权、限流、内容校验这些逻辑在 HTTP 层已经有成熟的关键字
+     *      （中间件、RateLimiter、validate），搬到 WS 里要全部手写；
+     *   2. HTTP 请求天然有明确的「受理/拒绝」结果，客户端能据 202/403/429
+     *      准确提示用户；WS 里发出去就没有回执了；
+     *   3. Reverb 的客户端→服务端消息默认不做持久化，HTTP 接口可以顺手
+     *      加审计日志。
+     *
+     * 身份来自 X-User-Id 请求头（见 AppServiceProvider::registerHeaderTokenGuard）。
+     * 没有该头时返回 401 UNAUTHENTICATED。
+     */
+    Route::post('/live-rooms/{roomId}/barrages', [BarrageController::class, 'store'])
+        ->whereNumber('roomId');
 });
 
 Route::get('/health', function () {

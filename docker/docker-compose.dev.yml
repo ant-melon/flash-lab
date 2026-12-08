@@ -86,6 +86,75 @@ services:
         condition: service_healthy
     networks: [edu-net]
 
+  # ──────────────────────────────────────────────────────────
+  # WebSocket 服务（阶段3 新增）：Reverb
+  #
+  # 为什么单独一个服务而不是塞进 queue 的 supervisord：
+  #   1. 两者的重启诉求不同。worker 有 --max-time 定期退出重生的需要，
+  #      Reverb 是长连接服务，主动重启会踢掉所有在线客户端，不能混管；
+  #   2. Reverb 的优雅停机靠 SIGTERM 广播 close 帧，需要它独占容器的 PID 1，
+  #      被 supervisor 托管会让信号链多一跳、容易变成强杀；
+  #   3. 扩缩容模型不同：Reverb 要按在线连接数扩，worker 按队列积压扩。
+  #
+  # 端口：
+  #   容器内固定 8080（见 .env 的 REVERB_SERVER_PORT），
+  #   宿主机映射 6001 —— 8080/8081 已被别的项目占用，6001 是 Reverb 惯例端口。
+  #   注意宿主机端口和容器内端口不同是刻意的：容器内改端口要动 config/reverb.php，
+  #   而改宿主机端口只动这一行。
+  #
+  # 客户端怎么连：
+  #   直接连 6001，不经 nginx。所以 docker/nginx/default.conf 不需要加
+  #   Upgrade/Connection 那套 WebSocket 透传配置。生产环境才建议统一走 80/443
+  #   由网关代理，那时必须补：
+  #     proxy_http_version 1.1;
+  #     proxy_set_header Upgrade $http_upgrade;
+  #     proxy_set_header Connection "upgrade";
+  #   以及 proxy_read_timeout 要大于 Reverb 的 ping 间隔，否则连接会被
+  #   nginx 在空闲时静默掐断。
+  # ──────────────────────────────────────────────────────────
+  reverb:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    # --host/--port 也可以用 config/reverb.php 的 REVERB_SERVER_HOST/PORT 控制，
+    # 这里显式写一遍，避免改 .env 忘同步导致的「容器起来了但监听错网卡」。
+    command: ["php", "artisan", "reverb:start", "--host=0.0.0.0", "--port=8080"]
+    volumes:
+      - ../src:/var/www/html
+      - ./php-fpm/zz-flash-lab-opcache.ini:/usr/local/etc/php/conf.d/zz-flash-lab-opcache.ini:ro
+    environment:
+      APP_ENV: local
+      APP_DEBUG: "false"
+      # Reverb 自身不查库、不进队列，理论上不需要 DB/REDIS；
+      # 但保留 APP_KEY 是必须的 —— artisan 启动时会校验加密配置，
+      # 缺 APP_KEY 直接抛 MissingAppKeyException 起不来。
+      APP_URL: http://localhost:8081
+      # ⚠️ REVERB_APP_ID / KEY / SECRET 刻意**不**在这里硬编码。
+      #    它们必须和 app 容器完全一致：PHP 侧用 KEY/SECRET 签鉴权串，
+      #    Reverb 用同一组值验签，对不上会表现为「连得上但所有私有频道 403」，
+      #    而且日志里看不出原因。写死在 compose 里就等于把这份一致性
+      #    变成了两处维护，早晚会不同步。
+      #    这里统一读挂载进来的 src/.env（与 app / queue 容器同一份文件），
+      #    改凭据只改一个地方。
+      #
+      # 单节点模式下 scaling.enabled=false，Reverb 不用 Redis 做横向 pub/sub。
+      # 将来要水平扩 Reverb，再加 REDIS_HOST + REVERB_SCALING_ENABLED=true。
+      REVERB_SERVER_HOST: 0.0.0.0
+      REVERB_SERVER_PORT: "8080"
+    ports:
+      - "6001:8080"
+    healthcheck:
+      # Reverb 没有 /up 之类的健康端点，用 PHP 探一次 TCP 握手。
+      # 用 php 而不是 nc：busybox 的 nc 在部分 alpine 版本不支持 -z，
+      # 用它做 healthcheck 会直接报 unknown option 而永远 unhealthy。
+      # $$ 是 compose 的转义，意思是真的传给容器一个 $ 符号。
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 8080) ? 0 : 1);"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks: [edu-net]
+
   mysql:
     image: mysql:8.4
     ports:
