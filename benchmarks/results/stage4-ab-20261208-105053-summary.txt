@@ -1,0 +1,12 @@
+目标   场景            RPS中位  P50中位  P99中位
+-------- ---------------- ---------- ---------- ----------
+fpm      courses               321.8      297.6      600.7
+fpm      course_detail         273.6      353.8      602.8
+fpm      ebook_detail          251.5      378.2      775.7
+fpm      progress_post         318.2      306.3      572.0
+fpm      progress_get          285.7      331.7      567.6
+octane   courses               659.9      148.2      214.3
+octane   course_detail         436.9      215.7      643.2
+octane   ebook_detail          409.7      235.5      390.7
+octane   progress_post         633.9      148.9      371.9
+octane   progress_get          766.6      124.9      246.3

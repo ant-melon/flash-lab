@@ -84,13 +84,40 @@ class EduSeeder extends Seeder
         Ebook::insert($ebooks);
         $this->command?->info('电子书 50 OK');
 
-        // 选课记录 20000 条
-        // 同样改成分批边生成边插入，避免整数组驻留内存（原因见下方进度记录处）。
+        // ── 选课记录 20000 条 ──
+        //
+        // 【阶段3 回归修复】必须生成「唯一组合」，不能再用 (i%500, i%200)。
+        //
+        // 原实现：user_id = (i%500)+1、course_id = courseIds[i%200]，
+        // i 从 0 递增到 19999。因为 500 与 200 有公因数 100，
+        // 两个模运算的周期是最小公倍数 lcm(500,200) = 1000 ——
+        // 也就是说 20000 条里只有 1000 个唯一组合，每条重复 20 次。
+        //
+        // 阶段1/2 时 enrollments 没有唯一约束，重复插入只是脏数据，
+        // 所以这个问题一直没暴露。阶段3 为抢课原子性加了
+        // uk_enrollments_user_course(user_id, course_id) 之后，
+        // 第 1001 条必然撞唯一键，seeder 直接抛
+        // UniqueConstraintViolationException 挂掉。
+        //
+        // 现改为：500 用户 × 40 门课 = 20000 个唯一组合，正好铺满。
+        //
+        // 公式 courseIdx = (round*5 + uid-1) % 200 的构造理由：
+        //   固定 uid 时，round 从 0 到 39，courseIdx 以步长 5 递增，
+        //   在模 200 下恰好覆盖 40 个互不相同的值 ——
+        //   步长 5 与模数 200 的最大公约数是 5，40 × 5 = 200 刚好绕回起点，
+        //   所以 40 个值必然不重复（若步长与模数互质，40 个值只覆盖 40/200，
+        //   仍不重复但会挤在同一段区间；步长 5 让每个用户均匀铺满课程池）。
+        //   因此 (uid, round) → (uid, courseIdx) 是单射，
+        //   20000 条对应 20000 个唯一 (user_id, course_id)。
         $batch = [];
         for ($i = 0; $i < 20000; $i++) {
+            $userId = ($i % 500) + 1;
+            $round = intdiv($i, 500);              // 0..39（每个用户选 40 门课）
+            $courseIdx = ($round * 5 + ($userId - 1)) % count($courseIds);
+
             $batch[] = [
-                'user_id' => ($i % 500) + 1,
-                'course_id' => $courseIds[$i % 200],
+                'user_id' => $userId,
+                'course_id' => $courseIds[$courseIdx],
                 'status' => 1,
                 'enrolled_at' => now()->subDays($i % 90),
                 'created_at' => now(), 'updated_at' => now(),
@@ -104,19 +131,35 @@ class EduSeeder extends Seeder
         if ($batch !== []) {
             Enrollment::insert($batch);
         }
-        $this->command?->info('选课记录 20000 OK');
+        $this->command?->info('选课记录 20000 OK（唯一组合 20000）');
 
-        // 进度记录 50000 条（阶段1 直接写库，无索引，压测时会成为瓶颈）
+        // ── 进度记录 50000 条 ──
         //
         // 【内存修复】原实现先把 50000 条塞进 $progress 数组再分批插入，
         // 单个数组约占 100MB，加上 PDO 参数绑定，默认 128MB 的 memory_limit
         // 直接爆掉（实测 fatal: Allowed memory size exhausted）。
         // 改为「攒满一批就插入并清空」，峰值内存从 100MB 降到约 2MB。
+        //
+        // 【阶段3 回归修复】与 enrollment 同样的坑，但更隐蔽：
+        // 原来 (i%500, i%200) 在 50000 条里只产生 1000 个唯一组合（重复 50 次）。
+        // 阶段3 把 progress 改成「一个 (user,course) 只保留一行」并加了
+        // uk_progress_user_course 唯一索引后，第 1001 条就会撞键。
+        //
+        // 现在的口径要和 enrollment 对齐：500 用户 × 40 门课 = 20000 个组合，
+        // 唯一索引下不可能有重复，所以这里取 20000 条而不是 50000 条。
+        // 公式与 enrollment 完全一致 —— 同一个用户学同一批课程，
+        // 这也更贴近真实业务：选过的课才有进度。
+        // 备注：这会让「进度表 50000 行」的历史压测口径变成 20000 行，
+        // 阶段4 报告里会注明，四阶段横向对比时以 v1 基线为参照即可。
         $batch = [];
-        for ($i = 0; $i < 50000; $i++) {
+        for ($i = 0; $i < 20000; $i++) {
+            $userId = ($i % 500) + 1;
+            $round = intdiv($i, 500);              // 0..39
+            $courseIdx = ($round * 5 + ($userId - 1)) % count($courseIds);
+
             $batch[] = [
-                'user_id' => ($i % 500) + 1,
-                'course_id' => $courseIds[$i % 200],
+                'user_id' => $userId,
+                'course_id' => $courseIds[$courseIdx],
                 'chapter_id' => ($i % 10) + 1,
                 'progress_percent' => $i % 101,
                 'last_position' => ($i * 37) % 3600,
@@ -131,7 +174,7 @@ class EduSeeder extends Seeder
         if ($batch !== []) {
             Progress::insert($batch);
         }
-        $this->command?->info('进度记录 50000 OK');
+        $this->command?->info('进度记录 20000 OK（唯一组合 20000，与选课对齐）');
 
         // 直播房间
         $rooms = [];

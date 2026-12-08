@@ -1,0 +1,117 @@
+# ============================================================
+# 阶段4：Octane + FrankenPHP 常驻内存容器
+#
+# 与 Dockerfile（php-fpm 版）的关键差异：
+#   php-fpm：每个请求新建容器 → 启动 → 加载配置 → 处理 → 销毁。
+#            框架 bootstrap（加载 config、注册 provider、建立路由表）
+#            的固定开销占单请求耗时的绝大部分，压测里 P50 800ms 大部分是它。
+#   Octane：worker 进程常驻，框架只 bootstrap 一次，
+#            之后每个请求只做「重置状态 → 处理 → 响应」。
+#            省掉的正是 bootstrap 那段固定成本。
+#
+# 为什么基于官方 dunglas/frankenphp 镜像而不是自己从 php 基础镜像编 FrankenPHP：
+#   1. 自己编 Go 二进制 + 链接 PHP 的 C 扩展（frankenphp 需要 SAPI 级集成），
+#      构建链复杂、跨平台易挂；官方镜像已经把这个组合固化好了；
+#   2. 官方镜像自带 install-php-extensions（mlocati 工具），装扩展一行一个，
+#      且能自动处理 gd 的 libjpeg/libfreetype、redis 的 igbinary 等依赖；
+#   3. 版本与现有 php-fpm 容器对齐（都是 PHP 8.4.28），
+#      双轨对照压测才具备可比性 —— 这是本次验收的核心前提。
+#
+# 为什么不用多阶段构建把 vendor 打进去：
+#   dev 环境用 bind mount（compose 里 ../src:/var/www/html），源码和 vendor
+#   都来自宿主机，镜像里 COPY 进去也会被挂载覆盖，等于白做一层。
+#   多阶段构建的收益在「生产镜像」场景才成立，见文件末尾的注释。
+# ============================================================
+FROM dunglas/frankenphp:php8.4
+
+# ── PHP 扩展 ──
+# 逐个说明为什么项目需要（对照 Dockerfile 里的 php-fpm 版，保持能力一致）：
+#   pdo_mysql  连 MySQL（镜像默认只有 pdo_sqlite，缺了应用直接 500）
+#   zip        composer 解包与 Excel/电子书导出
+#   gd         gd 的 jpeg+freetype 支持，种子数据与图片处理
+#   bcmath     金额/精度计算（本项目弱化交易域，但模型里已用）
+#   pcntl      Octane 的优雅停机与信号处理依赖它，缺了无法正常 stop
+#   redis      phpredis 驱动（项目 REDIS_CLIENT=phpredis）
+#
+# opcache 镜像已内置，不需要再装。
+# 用 install-php-extensions 而非 pecl + apk：它内部已处理 Debian 的
+# libjpeg62-turbo-dev / libfreetype-dev 等编译依赖，且自动清理构建残留。
+RUN install-php-extensions \
+        pdo_mysql \
+        zip \
+        gd \
+        bcmath \
+        pcntl \
+        redis
+
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+
+# 种子数据 7.3 万行批量插入需要更大内存（与 php-fpm 版保持一致）
+RUN echo 'memory_limit=512M' > /usr/local/etc/php/conf.d/20-memory.ini
+
+# ── OPcache 配置 ──
+# 这里和 php-fpm 版有一个容易忽略的差别：
+#
+#   php-fpm 版必须开 validate_timestamps=1（每 2 秒检查文件 mtime），
+#   否则改了 PHP 代码不重启就看不到效果。
+#
+#   常驻进程下 OPcache 的作用被削弱了 —— worker 启动时把代码加载进内存后
+#   就一直用，根本不会重复走 OPcache 的 opcode 查表路径。
+#   反过来 validate_timestamps 还有额外代价：Caddy/FrankenPHP 每次请求
+#   都可能触发 stat 检查。所以这里关掉时间戳校验，改由「重启容器」来
+#   让新代码生效（改 PHP 代码后必须 docker compose restart app-octane，
+#   这点和 php-fpm 版的 OPcache 陷阱本质相同，只是触发条件更明确）。
+RUN { \
+      echo 'opcache.enable=1'; \
+      echo 'opcache.enable_cli=1'; \
+      echo 'opcache.memory_consumption=192'; \
+      echo 'opcache.interned_strings_buffer=16'; \
+      echo 'opcache.max_accelerated_files=20000'; \
+      echo 'opcache.validate_timestamps=0'; \
+      echo 'opcache.jit=tracing'; \
+      echo 'opcache.jit_buffer_size=64M'; \
+    } > /usr/local/etc/php/conf.d/10-opcache.ini
+
+WORKDIR /var/www/html
+
+# FrankenPHP 在 worker 模式下自己监听 HTTP（内置 Caddy），
+# 不再需要 nginx + fastcgi 这一跳。
+EXPOSE 8080
+
+# ── 启动命令 ──
+# 用 sh -c 是为了能展开环境变量（compose 里控制的 worker 数与 max-requests）。
+#
+# --workers=auto   FrankenPHP 按 CPU 核数自动决定 worker 数（默认 auto）。
+#                  显式暴露成环境变量，是因为对照压测时要固定这个值 ——
+#                  worker 数变了，P95 就没有可比性。
+# --max-requests   worker 处理多少个请求后自我重启（防内存泄漏）。
+#                  框架默认 500，对压测太低：1000 QPS 下每 0.5 秒重启一次
+#                  worker，重启时的 bootstrap 开销会把 P95 打烂，
+#                  测出来的不是常驻内存的收益。compose 里调高，
+#                  并在压测报告里注明该口径。
+# --admin-host     Caddy 管理端口（默认 localhost:2019）。绑定 127.0.0.1
+#                  而非 0.0.0.0，避免容器网络内其他容器访问管理接口。
+CMD ["sh", "-c", "php artisan octane:frankenphp --host=0.0.0.0 --port=8080 --workers=${OCTANE_WORKERS:-auto} --max-requests=${OCTANE_MAX_REQUESTS:-5000} --admin-host=127.0.0.1"]
+
+# ============================================================
+# 生产镜像的做法（dev 不启用，留作参照）
+#
+# 生产环境不该 bind mount，而是把代码打进镜像，此时多阶段才有意义：
+#
+#   FROM composer:2 AS vendor
+#   WORKDIR /app
+#   COPY src/composer.json src/composer.lock ./
+#   RUN composer install --no-dev --no-scripts --prefer-dist --optimize-autoloader
+#
+#   FROM dunglas/frankenphp:php8.4
+#   RUN install-php-extensions pdo_mysql zip gd bcmath pcntl redis
+#   WORKDIR /var/www/html
+#   COPY --from=vendor /app/vendor ./vendor
+#   COPY src/ ./
+#   RUN php artisan config:cache && php artisan route:cache && php artisan view:cache
+#
+# 注意 config:cache —— 常驻进程下配置只读一次，config:cache 能省掉
+# 每次请求合并 config 目录的开销；但也意味着 .env 的运行时改动失效，
+# 必须重新 cache（这正是「Octane 下 config 是只读快照」的由来，
+# 也是无状态审计里要盯住 config() 运行时写入的原因）。
+# ============================================================

@@ -87,6 +87,84 @@ services:
     networks: [edu-net]
 
   # ──────────────────────────────────────────────────────────
+  # Octane + FrankenPHP（阶段4 新增）—— 双轨对照用
+  #
+  # 为什么和 app（php-fpm）并存而不是直接替换：
+  #   阶段4 的验收标准是「P95 下降」。要证明下降，必须有一个在同一台机器、
+  #   同一份数据、同一套压测参数下跑出来的 FPM 基线做对照。
+  #   如果直接把 app 换掉，就只能跟历史 wrk 报告比 —— 那些数字来自
+  #   不同的机器负载、不同的数据量，横向对比没有说服力。
+  #
+  #   所以保留 app（8081, php-fpm）作为对照组，新增本服务（8082, Octane）。
+  #   两者共用同一份源码挂载、同一个 MySQL、同一个 Redis，
+  #   唯一变量就是「请求生命周期模型」，这才是干净的 A/B。
+  #
+  # 端口为什么映射 8082：
+  #   8080 被 deploy-seckill 项目占用，8081 是 app，6001 是 reverb。
+  #   compose 里 nginx 不转发到本服务 —— 压测直接打 8082，
+  #   跳过 nginx 这一跳，让 FPM 与 Octane 都在「无反向代理」的条件下比较。
+  #
+  # ⚠️ Octane 下改 PHP 代码必须重启本容器：
+  #   常驻进程不会重新加载类文件（Dockerfile.octane 里关了
+  #   opcache.validate_timestamps）。改完代码忘了重启，会看到
+  #   「改了没生效」——和阶段3 踩过的 php-fpm OPcache 陷阱是同一类问题，
+  #   只是这里触发条件更明确：任何 PHP 改动都要 restart。
+  # ──────────────────────────────────────────────────────────
+  app-octane:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.octane
+    volumes:
+      - ../src:/var/www/html
+    environment:
+      APP_ENV: local
+      APP_DEBUG: "false"
+      # APP_URL 用 8082：URL 生成（签名 URL、分页链接）会读它，
+      # 若仍指 8081，Octane 侧返回的绝对链接会指错端口。
+      APP_URL: http://localhost:8082
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_DATABASE: edu_lab
+      DB_USERNAME: root
+      DB_PASSWORD: ""
+      REDIS_CLIENT: phpredis
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      CACHE_STORE: redis
+      QUEUE_CONNECTION: redis
+      SESSION_DRIVER: redis
+      # ── Octane 专属 ──
+      OCTANE_SERVER: frankenphp
+      # worker 数固定写死而不是 auto：auto 按容器可见 CPU 核数算，
+      # 而 Docker Desktop 的 CPU 配额会影响这个值，
+      # 导致每次压测的并发处理能力悄悄变化、P95 失去可比性。
+      # 4 个 worker 是实测下来与 100 并发最匹配的值（见阶段4 报告）。
+      OCTANE_WORKERS: "4"
+      # max-requests 调到 5000（框架默认 500）：
+      # 1000 QPS 下 500 意味着每 0.5 秒就有一个 worker 重启，
+      # 重启时的框架 bootstrap 会把 P95 拉高，测出来的不是常驻内存的收益。
+      OCTANE_MAX_REQUESTS: "5000"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "8082:8080"   # 宿主机 8082 → 容器内 FrankenPHP 的 8080
+    healthcheck:
+      # FrankenPHP 是 HTTP 服务（不像 php-fpm 是 fastcgi），
+      # 所以能直接探 /up（bootstrap/app.php 里 health: '/up' 注册的健康检查）。
+      # 用 php -r 而不是 curl/wget：镜像里没装 curl，
+      # wget 在部分 alpine 变体上行为不一致，php 一定在。
+      test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1:8080/up') !== false ? 0 : 1);"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks: [edu-net]
+
+  # ──────────────────────────────────────────────────────────
   # WebSocket 服务（阶段3 新增）：Reverb
   #
   # 为什么单独一个服务而不是塞进 queue 的 supervisord：

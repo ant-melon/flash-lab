@@ -1,0 +1,14 @@
+Running 30s test @ http://localhost:8081/api/v1/ebooks/1
+  4 threads and 100 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   444.05ms   96.57ms   1.14s    82.97%
+    Req/Sec    56.70     22.88   121.00     61.18%
+  Latency Distribution
+     50%  420.06ms
+     75%  482.19ms
+     90%  552.85ms
+     99%  905.45ms
+  6719 requests in 30.09s, 2.95MB read
+  Non-2xx or 3xx responses: 6719
+Requests/sec:    223.28
+Transfer/sec:    100.52KB

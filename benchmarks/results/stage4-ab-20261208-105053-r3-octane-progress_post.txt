@@ -1,0 +1,13 @@
+Running 30s test @ http://localhost:8082/api/v1/progress
+  4 threads and 100 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   165.25ms   43.17ms 578.97ms   91.35%
+    Req/Sec   153.55     36.15   252.00     70.89%
+  Latency Distribution
+     50%  156.38ms
+     75%  171.88ms
+     90%  191.96ms
+     99%  371.90ms
+  18318 requests in 30.11s, 5.68MB read
+Requests/sec:    608.41
+Transfer/sec:    193.10KB
