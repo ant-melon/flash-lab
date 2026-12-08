@@ -136,10 +136,44 @@ class PersistProgress implements ShouldQueue
     {
         $ttl = (int) config('features.progress_pending_ttl', 300);
 
-        // INCR 是 redis 原子操作，天然单调递增；
-        // TTL 必须设置，否则 version 键永不释放，长期跑下来会积累垃圾键。
-        $version = (int) Cache::increment(self::versionKey($userId, $courseId));
-        Cache::put(self::versionKey($userId, $courseId), $version, $ttl);
+        $versionKey = self::versionKey($userId, $courseId);
+
+        // INCR 是 redis 原子操作（INCRBY），天然单调递增。
+        $version = (int) Cache::increment($versionKey);
+
+        // ── 为什么续期而不是 Cache::put($versionKey, $version, $ttl) ──
+        //
+        // 上面这行 put 曾经真实存在，是个隐蔽的竞态：
+        //
+        //     A: incr → 1        B: incr → 2
+        //                        B: put(2)      键 = 2
+        //     A: put(1)                         键 = 1   ← 版本号回退
+        //     下一次 incr → 2    与 B 用过的版本号重复
+        //
+        // increment 本身原子，但紧接着的 put 是**独立的第二次往返**，
+        // 它把「自己早先读到的那个旧值」又写回去 —— 中间别的请求已经把
+        // 值推到更高，这一写就把它盖回低处。
+        //
+        // 后果不是「数字不好看」，而是 handle() 末尾的版本比较失效：
+        //
+        //     if ($latest['version'] > $writtenVersion) { 还有新数据，别删快照 }
+        //
+        // 两次 stash 撞出相同 version 时，这个 `>` 为 false，任务会误判
+        // 「已完整落盘」而 forget 快照 —— 而快照里其实是更新的进度。
+        // 用户关掉视频后不再有心跳来救，那次更新永久丢失。
+        //
+        // put 的真实目的只是设 TTL（防长跑积累垃圾键），值不该写。
+        // 用 expire 原子续期，值仍由 INCRBY 独家维护，单调性才成立。
+        //
+        // 键前缀：RedisStore 会把自己的 prefix 加到传入的 key 前面，
+        // 而 connection 又叠加一层全局 prefix，两者合起来才是 redis 里
+        // 真实的键名（本项目为 edu-lab-database-edu-lab-cache-*）。
+        // 这里传 RedisStore 的 prefix + 原始 key，让 connection 补上另一半 ——
+        // 若传完整键名，connection 会再叠一次，expire 打在不存在的键上。
+        $store = Cache::getStore();
+        if (method_exists($store, 'connection')) {
+            $store->connection()->expire($store->getPrefix().$versionKey, $ttl);
+        }
 
         Cache::put(
             self::snapshotKey($userId, $courseId),
