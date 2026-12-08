@@ -38,7 +38,21 @@ final class ErrorCode
     // ── 选课 ──
     public const ENROLLMENT_ALREADY_EXISTS = 'ENROLLMENT_ALREADY_EXISTS'; // 409
     public const ENROLLMENT_BUSY           = 'ENROLLMENT_BUSY';           // 409（抢锁失败）
-    public const COURSE_FULL               = 'COURSE_FULL';               // 409（名额已满）
+
+    /*
+     * ⚠️ 当前未被引用 —— 这是刻意的预留，不是漏实现。
+     *
+     * 「名额已满」需要 courses 表有 capacity 字段 + enrollments 计数校验，
+     * 属于业务功能，与高并发优化无关，本项目（技术储备，弱化交易域）不做。
+     * 但错误码先占位：错误码清单一旦发给前端就要保持稳定，
+     * 后补一个码比后改一个码的语义代价小。
+     *
+     * 若将来实现，注意不要在事务外先 COUNT 再 INSERT ——
+     * 那样两个并发请求会同时通过校验，必须用
+     * INSERT ... SELECT WHERE (SELECT COUNT(*)) < capacity
+     * 或在容量行上 SELECT ... FOR UPDATE。
+     */
+    public const COURSE_FULL = 'COURSE_FULL'; // 409（名额已满，未实现）
 
     // ── 直播 / 弹幕（阶段3 · ③）──
     public const LIVE_ROOM_NOT_FOUND = 'LIVE_ROOM_NOT_FOUND';    // 404

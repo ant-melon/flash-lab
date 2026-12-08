@@ -59,6 +59,18 @@ Route::prefix('v1')->group(function () {
         ->whereNumber('roomId');
 });
 
+/*
+ * 健康检查。
+ *
+ * 放在 v1 前缀之外是刻意的：它描述的是「这个服务活着吗」，
+ * 属于基础设施探针，不随 API 版本演进 —— 容器 healthcheck、
+ * 负载均衡器探活都打这个地址，若挂在 v1 下，将来出 v2 时
+ * 探针配置要跟着改一遍。
+ *
+ * stage 字段：反映当前所处的演进阶段，供人肉确认部署版本。
+ * 阶段4 已上线 Octane + FrankenPHP，故为 4。
+ * 注意它不由代码逻辑驱动，纯标注 —— 升级阶段时记得同步这一行。
+ */
 Route::get('/health', function () {
-    return response()->json(['status' => 'ok', 'stage' => 1]);
+    return response()->json(['status' => 'ok', 'stage' => 4]);
 });

@@ -45,7 +45,7 @@ final class ApiExceptionRenderer
 
         // ── 分支 1：业务异常，信息最完整，直接按异常自带的码返回 ──
         if ($e instanceof BusinessException) {
-            return $this->respond(
+            return $this->respond($request,
                 $e->errorCode(),
                 $e->getMessage(),
                 $e->statusCode(),
@@ -61,7 +61,7 @@ final class ApiExceptionRenderer
         // 会把第一条错误和 "(and 1 more error)" 拼在一起，中文语境下很夹生。
         // 这里自己组装，保证单条错误时就是一句干净的中文。
         if ($e instanceof ValidationException) {
-            return $this->respond(
+            return $this->respond($request,
                 ErrorCode::VALIDATION_FAILED,
                 $this->summarizeValidation($e),
                 422,
@@ -73,7 +73,7 @@ final class ApiExceptionRenderer
 
         // ── 分支 3：模型/路由找不到 ──
         if ($e instanceof ModelNotFoundException || $e instanceof NotFoundHttpException) {
-            return $this->respond(
+            return $this->respond($request,
                 ErrorCode::NOT_FOUND,
                 '请求的资源不存在',
                 404,
@@ -84,11 +84,11 @@ final class ApiExceptionRenderer
 
         // ── 分支 4：未认证 / 无权限 ──
         if ($e instanceof AuthenticationException) {
-            return $this->respond(ErrorCode::UNAUTHENTICATED, '未认证', 401, $requestId);
+            return $this->respond($request, ErrorCode::UNAUTHENTICATED, '未认证', 401, $requestId);
         }
 
         if ($e instanceof AccessDeniedHttpException) {
-            return $this->respond(ErrorCode::FORBIDDEN, '无权访问', 403, $requestId);
+            return $this->respond($request, ErrorCode::FORBIDDEN, '无权访问', 403, $requestId);
         }
 
         // ── 分支 4.5：签名 URL 校验失败 ──
@@ -102,7 +102,7 @@ final class ApiExceptionRenderer
         // 前端拿到这个码就知道该提示「链接已过期，请重新进入」，
         // 而不是笼统的「无权访问」。
         if ($e instanceof InvalidSignatureException) {
-            return $this->respond(
+            return $this->respond($request,
                 ErrorCode::EBOOK_LINK_INVALID,
                 '下载链接无效或已过期',
                 403,
@@ -115,7 +115,7 @@ final class ApiExceptionRenderer
         if ($e instanceof HttpExceptionInterface) {
             $status = $e->getStatusCode();
 
-            return $this->respond(
+            return $this->respond($request,
                 'HTTP_'.$status,
                 $this->httpExceptionMessage($e, $status),
                 $status,
@@ -126,7 +126,7 @@ final class ApiExceptionRenderer
         // ── 分支 6：兜底 500 ──
         // 关键：绝不把 $e->getMessage() 返回给客户端。
         // 生产环境里 message 可能包含 SQL 片段、文件路径、甚至连接串。
-        return $this->respond(
+        return $this->respond($request,
             ErrorCode::INTERNAL_ERROR,
             '服务器内部错误',
             500,
@@ -265,6 +265,7 @@ final class ApiExceptionRenderer
      * @param array<string,mixed> $logContext 只进日志的上下文
      */
     private function respond(
+        Request $request,
         string $code,
         string $message,
         int $status,
@@ -278,6 +279,23 @@ final class ApiExceptionRenderer
             $error['details'] = $logContext;
         }
 
+        // ── 为什么显式接收 $request 而不是用全局 request() ──
+        //
+        // 原先这里写的是 request()->path() / request()->method()。
+        // 在 php-fpm 下没问题（每请求新进程），但阶段4 切到 Octane 后，
+        // 全局 request() 依赖 Octane 的 GiveNewRequestInstanceToApplication
+        // 监听器在每次请求前刷新容器绑定 —— 那是个隐式依赖：
+        // 一旦该监听器被误删或顺序变化，日志里就会记成上一个请求的路径，
+        // 而这种错误只在并发下暴露、极难复现。
+        //
+        // 本方法是从 render(Throwable $e, Request $request) 调过来的，
+        // 手边就有确切的 $request 实例。直接用参数，把这个隐式依赖去掉：
+        //   - 常驻进程下不怕容器绑定没刷新；
+        //   - 同一方法内只有一种取 request 的方式，读代码不用猜。
+        //
+        // 注意 $requestId 同理，已经由 render() 从 $request 算好传入，
+        // 不再在这里二次调用 requestId()。
+        //
         // 结构化日志：一条异常一行，字段固定，便于 ELK / Loki 检索。
         // 注意这里用 warning 而非 error：4xx 是客户端问题，不该触发告警；
         // 只有 5xx 才升级为 error 级别。
@@ -285,8 +303,8 @@ final class ApiExceptionRenderer
             'code'       => $code,
             'status'     => $status,
             'request_id' => $requestId,
-            'path'       => request()->path(),
-            'method'     => request()->method(),
+            'path'       => $request->path(),
+            'method'     => $request->method(),
         ] + $logContext;
 
         if ($status >= 500) {

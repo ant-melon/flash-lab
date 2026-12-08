@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests;
 
 use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
+use Illuminate\Support\Facades\Artisan;
 use RuntimeException;
 
 /**
@@ -38,6 +39,62 @@ abstract class TestCase extends BaseTestCase
         parent::setUp();
 
         $this->guardAgainstNonMemoryDatabase();
+    }
+
+    /**
+     * 第三道护栏：拦住「测试在执行过程中把连接切到真实库」。
+     *
+     * ── 为什么前两道护栏不够（2026-12-08 事故）──
+     * 前两道都只在 setUp() 时执行一次。但本项目的
+     * Stage2IndexesMigrationTest 会在【测试方法体内】调用
+     * Artisan::call('migrate') 和 Artisan::call('migrate:rollback')。
+     *
+     * Artisan::call 会通过 Console Kernel 重新 bootstrap 一次应用。
+     * 如果那一刻容器环境变量（docker-compose 注入的 DB_CONNECTION=mysql
+     * 优先级高于 phpunit.xml 的 <env>）赢了，这条命令就会在
+     * 真实的 edu_lab 库上跑 migrate —— 一次就把 6 万行种子数据清空。
+     *
+     * ── 这道护栏怎么工作 ──
+     * 提供 runMigrateSafely() 包装：执行前断言当前连接仍是 sqlite:memory，
+     * 执行后再断言一次。任一时刻发现不是，立刻终止测试并报出明确原因，
+     * 而不是让 migrate 静默跑完。
+     *
+     * 迁移类测试必须通过它来调用 migrate，不得直接 Artisan::call。
+     */
+    protected function assertStillOnMemoryDatabase(string $stage): void
+    {
+        $connection = config('database.default');
+        $database = (string) config("database.connections.{$connection}.database", '');
+
+        if ($connection !== 'sqlite' || ! str_contains($database, ':memory:')) {
+            throw new RuntimeException(
+                "【危险】{$stage} 时数据库连接已不是 sqlite::memory:，".
+                "当前为 {$connection}/{$database}。\n".
+                "继续执行会在真实库上做破坏性操作（migrate:fresh / rollback）。\n".
+                '已中止。请检查：'."\n".
+                '  1. phpunit.xml 的 <env name="DB_CONNECTION"> 是否还在；'."\n".
+                '  2. 运行测试时是否漏了 -e DB_CONNECTION=sqlite -e DB_DATABASE=:memory:；'."\n".
+                '  3. 是否有人执行过 config:cache（先 php artisan config:clear）。'
+            );
+        }
+    }
+
+    /**
+     * 安全执行迁移类 Artisan 命令。
+     *
+     * 前后各校验一次连接，中间才真正执行 —— 这样即使 Artisan::call
+     * 内部重新 bootstrap 导致配置漂移，也会在命令结束后立刻被抓住，
+     * 而不是等到下一个测试或人工发现数据没了。
+     *
+     * @param  array<string,mixed>  $parameters
+     */
+    protected function runMigrateSafely(string $command, array $parameters = []): void
+    {
+        $this->assertStillOnMemoryDatabase("执行 {$command} 之前");
+
+        Artisan::call($command, $parameters + ['--force' => true]);
+
+        $this->assertStillOnMemoryDatabase("执行 {$command} 之后");
     }
 
     /**

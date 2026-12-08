@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
-use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
@@ -37,7 +36,12 @@ class Stage2IndexesMigrationTest extends TestCase
      */
     public function test_migration_is_idempotent(): void
     {
-        Artisan::call('migrate', ['--force' => true]);
+        // ⚠️ 必须用 runMigrateSafely 而不是裸 Artisan::call('migrate')。
+        // 原因见 tests/TestCase.php 的第三道护栏注释：
+        // Artisan::call 会重新 bootstrap 应用，若此刻连接被容器环境变量
+        // 指到 mysql，这条命令就会在真实库上跑 migrate 并清空数据
+        // （2026-12-08 已发生一次，6 万行种子数据丢失）。
+        $this->runMigrateSafely('migrate');
 
         // 先回滚掉阶段2 这份迁移，回到「索引未建」的干净状态。
         $this->rollbackStage2Indexes();
@@ -54,18 +58,16 @@ class Stage2IndexesMigrationTest extends TestCase
         // 只重跑阶段2 这一份 —— 不跑阶段3。
         // 阶段3 会删掉 progress.idx_user_course_id（唯一键上线后它成了纯写负担），
         // 如果连带跑了阶段3，「六条索引」这个断言就必然失败，但那不是回归。
-        Artisan::call('migrate', [
-            '--path'  => 'database/migrations/2026_12_03_000010_add_stage2_indexes.php',
-            '--force' => true,
+        $this->runMigrateSafely('migrate', [
+            '--path' => 'database/migrations/2026_12_03_000010_add_stage2_indexes.php',
         ]);
 
         $countAfterFirst = $this->indexCount();
         $this->assertSame(6, $countAfterFirst, '首次迁移后应建出六条索引');
 
         // 再跑一次：应当识别出索引已存在并跳过，而不是报 Duplicate key name。
-        Artisan::call('migrate', [
-            '--path'  => 'database/migrations/2026_12_03_000010_add_stage2_indexes.php',
-            '--force' => true,
+        $this->runMigrateSafely('migrate', [
+            '--path' => 'database/migrations/2026_12_03_000010_add_stage2_indexes.php',
         ]);
 
         $this->assertSame(
@@ -84,7 +86,7 @@ class Stage2IndexesMigrationTest extends TestCase
      */
     public function test_migration_can_be_rolled_back(): void
     {
-        Artisan::call('migrate', ['--force' => true]);
+        $this->runMigrateSafely('migrate');
 
         $this->rollbackStage2Indexes();
 
@@ -110,9 +112,9 @@ class Stage2IndexesMigrationTest extends TestCase
             return;
         }
 
-        Artisan::call('migrate:rollback', [
-            '--path'  => 'database/migrations/'.$migration.'.php',
-            '--force' => true,
+        // rollback 同样是破坏性操作，必须走安全包装（原因见 TestCase 第三道护栏）。
+        $this->runMigrateSafely('migrate:rollback', [
+            '--path' => 'database/migrations/'.$migration.'.php',
         ]);
     }
 
