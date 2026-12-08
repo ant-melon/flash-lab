@@ -281,41 +281,78 @@ class ProgressAsyncTest extends TestCase
         Queue::assertPushed(PersistProgress::class, 2);
     }
 
+    /**
+     * 快照在「读写之间」被更新时，任务必须释放窗口并重新派发。
+     *
+     * ── 这条测试曾经是假通过的（2026-12-08 修正）──
+     *
+     * 原写法：stash 两次后用 Cache::put 手写一份 version=999 的快照，
+     * 再 new PersistProgress(..., 1)->handle()，然后断言
+     *   (a) 落库是 95
+     *   (b) windowFlag 不存在
+     *
+     * 两处都靠不住：
+     *
+     *   (a) handle() 读的是「当前快照」，那份被手写成 95 + version 999，
+     *       所以 writtenVersion 就是 999。复核时 latest.version 也是 999，
+     *       999 > 999 为 false —— 根本没进重派分支，走的是正常收尾路径。
+     *       名字叫 redispatches，实际连一行重派代码都没执行。
+     *
+     *   (b) 更隐蔽：测试从头到尾没调过 claimWindow()（那是 Controller 的活），
+     *       窗口标记压根没被创建过。断言「它不存在」恒为真 ——
+     *       无论 handle() 有没有 forget，这条断言都通过。
+     *       实测探针确认：handle 执行【前】windowFlag 已经是 false。
+     *
+     * ── 现在的写法 ──
+     * 用 Cache::spy() 让快照键的两次 get 返回不同内容，精确复现
+     * 「任务读到 v1 → 写库 → 复核时已是 v2」这个交错。这样才真的
+     * 走进 `version > writtenVersion` 那个分支。
+     */
     public function test_handle_redispatches_when_snapshot_advanced_during_write(): void
     {
         $course = $this->makeCourse();
         $uid    = 10;
         $cid    = $course->id;
 
-        // 模拟：任务读出 v1 后、写库前后，来了一个 v2 的心跳。
-        // 这里手工构造这个交错：先 stash v1，任务执行时读到的却是 v2。
-        PersistProgress::stash($uid, $cid, [
+        // 先用真实缓存跑一次 stash，拿到快照的真实结构（避免手搓字段漏项）
+        $v1 = PersistProgress::stash($uid, $cid, [
             'chapter_id' => 1, 'progress_percent' => 40, 'last_position' => 400,
         ]);
-        // 覆盖成 v2 —— 任务执行时读到的就是它
-        PersistProgress::stash($uid, $cid, [
-            'chapter_id' => 1, 'progress_percent' => 80, 'last_position' => 800,
-        ]);
+        $snapshotV1 = Cache::get(PersistProgress::snapshotKey($uid, $cid));
+        $this->assertIsArray($snapshotV1);
 
-        // 再手工写一个更高版本，模拟「写入过程中又来了心跳」
-        Cache::put(
-            PersistProgress::snapshotKey($uid, $cid),
-            ['chapter_id' => 1, 'progress_percent' => 95, 'last_position' => 950, 'version' => 999],
-            300,
-        );
+        // 模拟「写入期间又来了心跳」：复核时读到的是更高版本 + 更大进度
+        $snapshotV2 = [
+            'chapter_id'       => 1,
+            'progress_percent' => 95,
+            'last_position'    => 950,
+            'version'          => $v1 + 5,
+        ];
 
-        (new PersistProgress($uid, $cid, 1))->handle();
+        Queue::fake();
+        Cache::spy();
+        Cache::shouldReceive('get')
+            ->with(PersistProgress::snapshotKey($uid, $cid))
+            ->andReturn($snapshotV1, $snapshotV2);   // 首次读 v1，复核读 v2
 
-        // 落盘的是任务读到的那份
+        (new PersistProgress($uid, $cid, $v1))->handle();
+
+        // 本任务只负责自己读到的那份 —— 40%，不是 95%
         $row = Progress::where('user_id', $uid)->where('course_id', $cid)->first();
-        $this->assertSame(95, (int) $row->progress_percent);
-
-        // 关键：窗口标记必须被释放，让下一轮能接手剩余数据，
-        // 否则 v999 之后的新心跳会一直 marked as merged 而永不落盘。
-        $this->assertFalse(
-            Cache::has(PersistProgress::windowFlagKey($uid, $cid)),
-            '快照版本推进时必须释放窗口标记，否则后续心跳永远无法落盘',
+        $this->assertNotNull($row);
+        $this->assertSame(
+            40,
+            (int) $row->progress_percent,
+            '任务落盘的是它读到的快照；复核发现的 v2 由下一个任务处理',
         );
+
+        // 关键：发现快照更新后必须重新派发，否则 95% 会永远留在缓存里。
+        Queue::assertPushed(PersistProgress::class);
+
+        // 并且必须释放窗口标记，让新心跳能开启下一轮
+        Cache::shouldHaveReceived('forget')
+            ->with(PersistProgress::windowFlagKey($uid, $cid))
+            ->atLeast()->once();
     }
 
     public function test_invalid_payload_is_rejected(): void

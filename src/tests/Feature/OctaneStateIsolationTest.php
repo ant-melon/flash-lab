@@ -245,36 +245,49 @@ class OctaneStateIsolationTest extends TestCase
     }
 
     /**
-     * 从 Broadcast 注册表里取出频道鉴权回调。
+     * 从 Broadcast 注册表里取出【真实】的频道鉴权回调。
      *
-     * channels.php 用 Broadcast::channel() 注册的闭包，
-     * 运行时无法直接反射拿到，只能通过 Broadcaster 的 channel() 方法
-     * 触发一次并捕获返回值。这里用「传一个必然通过/拒绝的探针」
-     * 来间接获取 —— 更简单的做法是直接用回调的等价逻辑。
+     * ── 这里曾经是重复实现（2026-12-08 修正）──
      *
-     * 实际实现：直接读 channels.php 里注册的闭包是不可行的，
-     * 所以这里重新定义一个与 channels.php 逻辑等价的判定函数。
-     * 这不是在重复实现，而是在【独立表达同一份契约】——
-     * 若 channels.php 的判定逻辑改了，这个测试也要跟着改，
-     * 那种「忘记同步」会被测试失败暴露出来。
+     * 原实现的注释说「运行时无法反射拿到，所以重新定义一个与
+     * channels.php 逻辑等价的判定函数」，并自我辩解为「独立表达同一份契约」。
+     * 这个说法站不住脚：
+     *
+     *   1. BroadcastManager 的 driver()->getChannels() 是 public，
+     *      能直接拿到 channels.php 里注册的原始闭包（已实测确认）；
+     *   2. 重写的那份**只验证了它自己**。channels.php 就算被改成
+     *      `return true;`（任何登录用户都能进任何直播间），这测试依然全绿。
+     *      也就是说它对这个安全边界提供零保护 —— 而它存在的唯一目的
+     *      恰恰就是保护这个边界。
+     *
+     * 现在直接从注册表取，channels.php 一改，测试立刻跟着变。
      */
     private function getChannelCallback(string $channelName): \Closure
     {
-        return function (?User $user, int $roomId): bool {
-            if ($user === null) {
-                return false;
+        $broadcaster = $this->app->make(\Illuminate\Contracts\Broadcasting\Factory::class);
+
+        // channels.php 里注册的键是带占位符的模式（live-room.{roomId}），
+        // 而调用方传的是具体频道名（live-room.7），需要自己匹配一次。
+        foreach ($broadcaster->driver()->getChannels() as $pattern => $callback) {
+            if ($this->channelMatches($pattern, $channelName)) {
+                return $callback;
             }
+        }
 
-            $room = LiveRoom::query()->whereKey($roomId)->first(['id', 'course_id']);
+        $this->fail("未在 Broadcast 注册表中找到频道 {$channelName} 的鉴权回调。".
+            '检查 routes/channels.php 是否还注册了这个频道。');
+    }
 
-            if ($room === null) {
-                return false;
-            }
+    /**
+     * 频道模式匹配：把 `live-room.{roomId}` 转成 `live-room.[^.]+`。
+     *
+     * 只处理本项目用到的单层占位符，不做完整实现 ——
+     * 宁可简单到一眼看懂，也不引入一个自己都可能写错的正则引擎。
+     */
+    private function channelMatches(string $pattern, string $channelName): bool
+    {
+        $regex = '#^'.preg_replace('/\\\\\{[^}]+\\\\\}/', '[^.]+', preg_quote($pattern, '#')).'$#';
 
-            return Enrollment::query()
-                ->where('user_id', $user->id)
-                ->where('course_id', $room->course_id)
-                ->exists();
-        };
+        return (bool) preg_match($regex, $channelName);
     }
 }
