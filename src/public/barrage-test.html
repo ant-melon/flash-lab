@@ -206,7 +206,11 @@
   //    Reverb，只是没有任何客户端连着它。
   const REVERB_HOST = 'localhost';
   const REVERB_PORT = 6001;
-  const REVERB_KEY  = 'cwm383crbhsx2lp96nnw';   // 与 .env 的 REVERB_APP_KEY 一致
+
+  // 凭据不写死在静态文件里（公开仓库会泄露）：从 URL 查询参数读取。
+  //   用法：http://localhost:8081/barrage-test.html?key=<你的 REVERB_APP_KEY>
+  // 真实值在服务端 .env 的 REVERB_APP_KEY；secret 只留在服务端，前端永远拿不到。
+  const REVERB_KEY = new URLSearchParams(window.location.search).get('key') || '';
 
   // ─────────────────────────────────────────────────────────
   // DOM
