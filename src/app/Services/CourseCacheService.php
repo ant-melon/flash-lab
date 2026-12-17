@@ -38,6 +38,18 @@ class CourseCacheService
     /** Redis key 前缀，便于 SCAN 精准清理 */
     private const KEY_PREFIX = 'flash_lab:course:detail:';
 
+    /**
+     * 空值哨兵：查库确认课程不存在时写入这个值。
+     *
+     * 为什么不用 JSON null 或空字符串：要和「数据损坏」区分开。
+     * 读取时精确匹配这个字符串 → 认定为「已知不存在」，直接返回 null；
+     * 其他任何格式（含损坏的 JSON）都走重建路径，不会把哨兵误当数据。
+     */
+    private const NULL_SENTINEL = '__NULL__';
+
+    /** 空值缓存 TTL（秒）：短于业务 TTL，给课程新增留出一个可接受的生效延迟 */
+    private const NULL_TTL = 60;
+
     /** 锁 key 前缀 */
     private const LOCK_PREFIX = 'flash_lab:lock:course:detail:';
 
@@ -60,10 +72,31 @@ class CourseCacheService
         $cacheKey = self::KEY_PREFIX.$id;
         $lockKey  = self::LOCK_PREFIX.$id;
 
+        // ═══════ 第 0 层：布隆过滤器挡随机 id ═══════
+        //
+        // BF 说「一定不存在」→ 直接返回 null，连缓存都不读、SQL 都不发。
+        // 这是挡随机 id 攻击的主力：攻击者用 999999、888888... 乱打时，
+        // 99% 以上的请求在这一层就被挡掉，完全不触碰缓存层和 DB。
+        //
+        // 用开关包起来是为了对照实验：关掉后等价于治理前的行为（穿透），
+        // 压测时能量化 BF 的独立贡献。BF 未构建时 key 不存在 → GETBIT 全 0
+        // → 会被误判为「都不存在」，所以生产必须确保 BF 已构建（见命令）。
+        if (config('features.course_penetration_guard_enabled', true)
+            && ! app(CourseBloomFilter::class)->mightExist($id)) {
+            return null;
+        }
+
         $cached = Redis::get($cacheKey);
 
         // ═══════ 情况 1：缓存存在 ═══════
         if ($cached !== null) {
+            // 空值哨兵：之前查库确认过不存在，直接返回（第二层防护）
+            // 这一层兜住 BF 的假阳性 —— BF 误判为「可能存在」的 id，
+            // 第一次查库后会在空值缓存里留下哨兵，后续不再落库。
+            if ($cached === self::NULL_SENTINEL) {
+                return null;
+            }
+
             // json_decode 第二个参数必须为 true，否则得到 stdClass 而不是数组
             $payload = json_decode($cached, true);
 
@@ -191,9 +224,23 @@ class CourseCacheService
      */
     private function putCache(string $key, ?array $data): void
     {
-        // 课程不存在 → 不缓存，直接返回
-        // （如果要防穿透，可以缓存一个短暂的空值，那是阶段 3 的缓存穿透治理）
+        // ═══════ 空值缓存：缓存穿透治理的第二层 ═══════
+        //
+        // 课程不存在时也写缓存，只是写哨兵值 + 短 TTL（60s）而不是业务数据。
+        //
+        // 为什么 TTL 要短：课程可能被新增（虽然本项目当前无写接口，但这是
+        // 通用服务）。缓存了空值后，新课程在 60s 内会持续返回 404 —— 这是
+        // 空值缓存的固有代价，用短 TTL 把脏窗口压到可接受范围。60s 是
+        // 「挡住一次突发穿透」和「新课程尽快可见」之间的权衡。
+        //
+        // 对 BF 假阳性（约 1.2%）的意义：BF 误判为「可能存在」的不存在 id，
+        // 会穿过第一层到这里，查库确认不存在后写哨兵，后续 60s 内不再落库。
         if ($data === null) {
+            // 开关关闭时完全回退到治理前行为（不写空值），
+            // 这样对照实验能测出「无任何防护」的真实穿透基线。
+            if (config('features.course_penetration_guard_enabled', true)) {
+                Redis::setex($key, self::NULL_TTL, self::NULL_SENTINEL);
+            }
             return;
         }
 

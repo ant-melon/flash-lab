@@ -199,5 +199,21 @@ class EduSeeder extends Seeder
         }
         LiveRoom::insert($rooms);
         $this->command?->info('直播房间 20 OK');
+
+        // ── 构建课程 id 布隆过滤器（缓存穿透治理）──
+        //
+        // 必须放在课程数据写完之后：BF 是基于当前 courses 表的位图。
+        // 放在 seeder 里是为了「migrate:fresh --seed 后开箱即用」，
+        // 避免忘了手动执行 courses:build-bloom 导致全站 404。
+        //
+        // try-catch 兜底：Redis 不可用时跳过（BF 层在那种环境本就不可用，
+        // 项目会自动退化为「只有空值缓存」的一层防护，不会全站崩溃）。
+        try {
+            $ids = $courseIds; // seeder 前面已收集的全部课程 id
+            app(\App\Services\CourseBloomFilter::class)->rebuild($ids);
+            $this->command?->info('布隆过滤器构建 OK（'.count($ids).' 个课程 id）');
+        } catch (\Throwable $e) {
+            $this->command?->warn('布隆过滤器构建跳过：'.$e->getMessage());
+        }
     }
 }
