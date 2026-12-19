@@ -1,0 +1,94 @@
+# ─────────────────────────────────────────────────────────────────────
+# Reverb 多节点同步实验编排（override，不污染日常开发的主编排）
+#
+# 用法：
+#   docker compose -f docker/docker-compose.dev.yml \
+#                  -f docker/docker-compose.reverb-scaling.yml up -d
+# 回到单节点：
+#   docker compose -f docker/docker-compose.dev.yml up -d reverb
+#
+# ── 为什么用 override 而不是改主 compose ──
+# 双节点是「扩展能力验证」形态，不是日常开发的默认形态：
+#   - 日常开发/压测单节点足够，多开一个常驻 Reverb 进程纯属浪费；
+#   - 用 override 保留单节点基线，能方便地做「开 scaling / 关 scaling」
+#     的对照实验（见 scripts/verify-reverb-scaling.js）；
+#   - 与本项目一贯的对照实验风格一致（阶段4 双轨、阶段5 A/B 开关）。
+#
+# ── scaling 机制（Laravel Reverb 1.14 实测）──
+# config/reverb.php 的 servers.reverb.scaling 段是框架自带的，无需改代码：
+#   enabled = REVERB_SCALING_ENABLED
+#   channel = REVERB_SCALING_CHANNEL（默认 'reverb'）
+#   server  = REDIS_HOST / REDIS_PORT / REDIS_DB ...
+#
+# 开启后 ReverbServerProvider 的 publishesEvents=true，
+# EventDispatcher::dispatch() 不再直接 dispatchSynchronously() 推本地连接，
+# 而是 app(PubSubProvider::class)->publish($data) 发到 Redis 频道。
+# 每个节点启动时都 subscribe 同一频道，收到后由
+# PusherPubSubIncomingMessageHandler 调 dispatchSynchronously() 推给
+# 自己持有的 WebSocket 连接。
+#
+# ⚠️ 关键：连发起广播的那个节点也不直接推本地客户端 —— 消息先绕
+#    Redis 一圈再被自己订阅回来（loopback）。好处是所有节点走同一条路径，
+#   坏处是 Redis 挂了广播整体失效（单节点模式反而没有这个依赖）。
+#
+# ── 两个必须显式设置的变量 ──
+# 1. REDIS_HOST=redis —— src/.env 里是 127.0.0.1（宿主机视角），
+#    容器内不覆盖就会连到自己的 loopback，日志报
+#    RedisConnectionException 且广播静默全断。
+# 2. REVERB_SCALING_ENABLED=true —— 默认 false。
+#    config/reverb.php 的 scaling.server 与 Laravel 主 Redis 配置
+#    共用 REDIS_HOST 等变量名，这里覆盖的是同一组。
+#
+# ── 凭据一致性 ──
+# 两个节点都不硬编码 APP_ID/KEY/SECRET，统一读挂载进来的 src/.env，
+# 与主 reverb 服务同一份文件。凭据不一致的症状是「连得上但私有频道
+# 一律 403」，且日志里看不出原因。
+# ─────────────────────────────────────────────────────────────────────
+services:
+
+  # 节点 A：在主编排基础上只补 scaling 相关的 4 个变量。
+  # compose 的 environment 是 map 合并 —— 同名覆盖、其余保留，
+  # 所以这里不会丢主编排里的 REVERB_SERVER_HOST/PORT 等配置。
+  reverb:
+    environment:
+      REVERB_SCALING_ENABLED: "true"
+      REVERB_SCALING_CHANNEL: reverb
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+
+  # 节点 B：同镜像、同配置、同凭据、同 Redis 频道，只有宿主端口不同。
+  # 应用侧 .env 的 REVERB_HOST=reverb 仍指向节点 A，
+  # 所以广播由 A 发出，经 Redis 同步到 B —— 这正是要验证的跨节点路径。
+  reverb-2:
+    # 直接复用主 reverb 已构建好的镜像，不写 build 段。
+    # 写 build 会让 `up -d` 重新走一遍 Dockerfile（拉 composer:2、
+    # 编译 gd 等扩展），实测耗时数分钟且完全没必要 —— 两个节点
+    # 本来就必须是同一份代码/镜像，重新构建反而可能造出不一致。
+    # 镜像名来自 `docker compose -f docker/docker-compose.dev.yml config --images`。
+    image: docker-reverb:latest
+    command: ["php", "artisan", "reverb:start", "--host=0.0.0.0", "--port=8080"]
+    volumes:
+      - ../src:/var/www/html
+      - ./php-fpm/zz-flash-lab-opcache.ini:/usr/local/etc/php/conf.d/zz-flash-lab-opcache.ini:ro
+    environment:
+      APP_ENV: local
+      APP_DEBUG: "false"
+      APP_URL: http://localhost:8081
+      REVERB_SERVER_HOST: 0.0.0.0
+      REVERB_SERVER_PORT: "8080"
+      REVERB_SCALING_ENABLED: "true"
+      REVERB_SCALING_CHANNEL: reverb
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+    depends_on:
+      redis:
+        condition: service_healthy
+    ports:
+      - "6002:8080"
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 8080) ? 0 : 1);"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks: [edu-net]

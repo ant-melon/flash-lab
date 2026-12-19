@@ -287,14 +287,19 @@ Laravel 原生队列驱动只有 `sync`、`database`、`beanstalkd`、`sqs`、`r
 - [ ] 压测脚本与指标基线
 - [ ] 深挖专题：Reverb 弹幕的 Redis 多节点同步 / 进度聚合写的具体实现 / `Cache::lock()` 正确用法 / Octane 状态污染审计清单
 
-> **深挖专题进展**（2026-12-17）：上述专题中「进度聚合写」「Octane 状态审计」已随
-> 阶段3/4 完成。「缓存穿透治理」已完成，见 `docs/阶段5-缓存穿透治理.md`
-> —— bitmap 布隆过滤器 + 空值缓存两层防护，实测穿透到 DB 的请求减少 96%。
-> 「`Cache::lock()` 正确用法」已完成，见 `docs/专题-Cache-lock正确用法.md`
-> —— 搞清锁在 Redis 里的真实形态（锁在 DB0、缓存数据在 DB1、双层前缀、owner token
-> 比对、Lua 释放、block 的 finally 与超时判定），补 6 条行为契约测试并做变异验证；
-> 核心结论是「锁负责性能、唯一索引负责正确性」，且单进程测试测不了并发原子性。
-> 仅剩「Reverb 弹幕的 Redis 多节点同步」未做。
+> **深挖专题进展**（2026-12-19 更新）：上述专题中「进度聚合写」「Octane 状态审计」
+> 已随阶段3/4 完成，其余三项也已全部做完：
+> - 「缓存穿透治理」→ `docs/阶段5-缓存穿透治理.md`
+>   —— bitmap 布隆过滤器 + 空值缓存两层防护，实测穿透到 DB 的请求减少 96%。
+> - 「`Cache::lock()` 正确用法」→ `docs/专题-Cache-lock正确用法.md`
+>   —— 搞清锁在 Redis 里的真实形态（DB0/DB1、双层前缀、owner token、Lua 释放、
+>   block 的 finally 与超时判定），补 6 条行为契约测试并做变异验证；
+>   核心结论是「锁负责性能、唯一索引负责正确性」。
+> - 「Reverb 弹幕的 Redis 多节点同步」→ `docs/专题-Reverb多节点同步.md`
+>   —— override 双节点编排 + 一键对照实验，实测 `PUBSUB NUMSUB reverb=2`、
+>   节点 A 广播经 Redis 到节点 B 客户端，关 scaling 后收不到（因果对照）。
+>   关键认知：WebSocket 是长连接、不需要 sticky session，要的是广播扇出；
+>   多节点让 Redis 成为新的单点与必经链路。
 
 ---
 
