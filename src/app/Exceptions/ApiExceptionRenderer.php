@@ -178,6 +178,7 @@ final class ApiExceptionRenderer
                 405     => '请求方法不被允许',
                 409     => '操作冲突，请稍后重试',
                 429     => '请求过于频繁，请稍后重试',
+                503     => '服务暂时不可用，请稍后重试',
                 default => $status >= 500 ? '服务器内部错误' : '请求无法完成',
             };
         }
@@ -313,8 +314,20 @@ final class ApiExceptionRenderer
             logger()->warning('api.exception', $logPayload);
         }
 
-        return response()
+        $response = response()
             ->json(['error' => $error, 'request_id' => $requestId], $status)
             ->header('X-Request-Id', $requestId);
+
+        // 429 的 Retry-After 告诉客户端多久后重试，避免无脑重试形成二次洪峰。
+        // 限流中间件把秒数放在 context 里（不会进响应 body，避免泄漏内部细节）。
+        if (isset($logContext['retry_after'])) {
+            $response->header('Retry-After', (string) (int) $logContext['retry_after']);
+        }
+
+        if (isset($logContext['remaining'])) {
+            $response->header('X-RateLimit-Remaining', (string) (int) $logContext['remaining']);
+        }
+
+        return $response;
     }
 }

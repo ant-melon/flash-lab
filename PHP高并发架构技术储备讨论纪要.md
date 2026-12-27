@@ -300,6 +300,12 @@ Laravel 原生队列驱动只有 `sync`、`database`、`beanstalkd`、`sqs`、`r
 >   节点 A 广播经 Redis 到节点 B 客户端，关 scaling 后收不到（因果对照）。
 >   关键认知：WebSocket 是长连接、不需要 sticky session，要的是广播扇出；
 >   多节点让 Redis 成为新的单点与必经链路。
+> - 「Redis 高可用」→ `docs/专题-Redis高可用.md`
+>   —— 1 主 2 从 + 3 Sentinel（quorum=2）+ 自定义 Sentinel 连接器，实测约 5s 自动切主、
+>   应用不重启自动追随新主；核心认知是 DNS 别名不随故障转移漂移，客户端必须支持 Sentinel 协议。
+> - 「入口限流与降级熔断」→ `docs/专题-限流与降级熔断.md`
+>   —— Redis Lua 原子令牌桶（读/写分层）+ 三态熔断 + fail-open/closed，
+>   实测洪峰到达后端的有效请求下降 94.2%；补齐四大核心手段里最后一块「限流保命」。
 
 ---
 

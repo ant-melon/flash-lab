@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Models\Course;
+use App\Services\RateLimiter\RedisCircuitBreaker;
 use Illuminate\Support\Facades\Redis;
 
 /**
@@ -63,11 +64,50 @@ class CourseCacheService
     private const LOCK_TTL = 10;
 
     /**
-     * 获取课程详情（含章节），带逻辑过期。
+     * 获取课程详情（含章节），带逻辑过期 + Redis 故障降级。
+     *
+     * ── 降级路径（限流专题）──
+     * Redis 熔断打开或调用抛 RuntimeException 时，不直接 500，而是
+     * 降级为直查 MySQL。为什么敢这么降级：
+     *   1. 入口令牌桶已经限制了到达后端的请求速率，DB 不会被洪峰打穿；
+     *   2. Sentinel 切换窗口仅约 5s，用户体感是「短暂变慢」而非「报错」；
+     *   3. 失败计数交给 RedisCircuitBreaker，连续失败达阈值后直接跳过
+     *      Redis，避免每请求都等超时拖死 PHP worker。
      *
      * @return array|null 课程不存在时返回 null
      */
     public function getCourseDetail(int $id): ?array
+    {
+        $breaker = app(RedisCircuitBreaker::class);
+
+        if ($breaker->isOpen('redis')) {
+            logger()->warning('api.cache.degraded', ['reason' => 'circuit_open', 'course_id' => $id]);
+
+            return $this->loadFromDb($id);
+        }
+
+        try {
+            $detail = $this->resolveCourseDetail($id);
+            $breaker->recordSuccess('redis');
+
+            return $detail;
+        } catch (\RuntimeException $e) {
+            $breaker->recordFailure('redis');
+
+            logger()->warning('api.cache.degraded', [
+                'reason'    => 'redis_error',
+                'course_id' => $id,
+                'error'     => $e->getMessage(),
+            ]);
+
+            return $this->loadFromDb($id);
+        }
+    }
+
+    /**
+     * 正常路径：布隆过滤器 → 缓存 → 逻辑过期互斥重建。
+     */
+    private function resolveCourseDetail(int $id): ?array
     {
         $cacheKey = self::KEY_PREFIX.$id;
         $lockKey  = self::LOCK_PREFIX.$id;

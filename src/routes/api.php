@@ -11,7 +11,14 @@ use Illuminate\Support\Facades\Route;
  * 阶段1 API：统一 /api/v1 前缀。
  * 所有接口故意保留缺陷，作为压测基线；修复点见各控制器注释。
  */
-Route::prefix('v1')->group(function () {
+/*
+ * 按读写分层挂入口限流（限流专题）：
+ *   read  = 课程/电子书读接口，桶大、补充快；
+ *   write = 会触达 MySQL / 队列 / Reverb 的写接口，额度更紧。
+ * 两组都带 /v1 前缀，但分别挂不同层级的中间件，避免叠加双计。
+ * /health 在组外，不受限流影响（基础设施探针必须永远可达）。
+ */
+Route::prefix('v1')->middleware('api.throttle:read')->group(function () {
     Route::get('/courses', [CourseController::class, 'index']);
     Route::get('/courses/{id}', [CourseController::class, 'show'])->whereNumber('id');
     Route::get('/ebooks/{id}', [EbookController::class, 'show'])->whereNumber('id');
@@ -26,6 +33,9 @@ Route::prefix('v1')->group(function () {
         ->middleware('signed')
         ->name('ebooks.download');
 
+});
+
+Route::prefix('v1')->middleware('api.throttle:write')->group(function () {
     Route::post('/progress', [ProgressController::class, 'store']);
     Route::get('/progress/{userId}/{courseId}', [ProgressController::class, 'show'])
         ->whereNumber(['userId', 'courseId']);

@@ -26,6 +26,7 @@ final class ErrorCode
     public const FORBIDDEN        = 'FORBIDDEN';                 // 403
     public const NOT_FOUND        = 'NOT_FOUND';                 // 404
     public const INTERNAL_ERROR   = 'INTERNAL_ERROR';            // 500
+    public const SERVICE_DEGRADED = 'SERVICE_DEGRADED';          // 503（限流依赖不可用，fail-closed）
 
     // ── 课程 ──
     public const COURSE_NOT_FOUND = 'COURSE_NOT_FOUND';          // 404
@@ -56,5 +57,5 @@ final class ErrorCode
 
     // ── 直播 / 弹幕（阶段3 · ③）──
     public const LIVE_ROOM_NOT_FOUND = 'LIVE_ROOM_NOT_FOUND';    // 404
-    public const RATE_LIMITED        = 'RATE_LIMITED';           // 429（弹幕刷屏保护）
+    public const RATE_LIMITED        = 'RATE_LIMITED';           // 429（入口令牌桶 + 弹幕刷屏保护）
 }
