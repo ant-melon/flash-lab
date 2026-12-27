@@ -1,0 +1,227 @@
+# ─────────────────────────────────────────────────────────────────────
+# Redis 高可用实验编排（override，不污染日常开发的主编排）
+#
+# 用法：
+#   docker compose -f docker/docker-compose.dev.yml \
+#                  -f docker/docker-compose.redis-ha.yml up -d
+# 回到单节点：
+#   docker compose -f docker/docker-compose.dev.yml \
+#                  -f docker/docker-compose.redis-ha.yml down redis-replica-1 redis-replica-2 \
+#                                                           redis-sentinel-1 redis-sentinel-2 redis-sentinel-3
+#   再把 src/.env / 环境变量里的 REDIS_CLIENT 改回 phpredis。
+#
+# ── 拓扑 ──
+#                    ┌───────────────────┐
+#   应用(Sentinel) ──▶│ 3 × Sentinel      │  quorum=2（防误判）
+#                    │ 26380/26381/26382 │
+#                    └─────────┬─────────┘
+#                              │ 监控 mymaster，选举 + 通知从节点切换
+#                              ▼
+#                    ┌───────────────────┐
+#                    │ redis（主）6380    │  alias: redis-master
+#                    └────┬─────────┬────┘
+#                         │ 异步复制 │
+#                  ┌──────▼──┐   ┌──▼───────┐
+#                  │replica-1│   │replica-2 │
+#                  │  6381   │   │   6382   │
+#                  └─────────┘   └──────────┘
+#
+# ── 为什么是 Sentinel 而不是 Cluster ──
+# 本项目强依赖 Redis 多库（DB0 锁/队列/Reverb/进度快照，DB1 课程缓存）、
+# Lua 脚本、Pub/Sub 与无 TTL 的队列 key。Redis Cluster 只支持 DB0，
+# 且跨 slot 的 Lua / MGET 受限。Sentinel 保留全部现有语义，
+# 业务代码零改动（只需把 REDIS_CLIENT 切到 phpredis-sentinel）。
+#
+# ── 防脑裂与持久化 ──
+# 三个数据节点都开 AOF everysec，且都配 min-replicas-to-write 1：
+# 主节点若与所有从节点失联（典型脑裂场景）会拒绝写入，
+# 宁可短暂不可用，也不接受「写到孤岛主、切换后全丢」的数据。
+# 代价：两个从节点都宕机时主节点不可写，这是刻意选择的 CP 倾向。
+# ─────────────────────────────────────────────────────────────────────
+services:
+
+  # 主节点复用主 compose 的 redis 服务，保证 host 端口仍是 6380、
+  # 数据卷仍是 redis-data，单节点与 HA 之间可以平滑切换。
+  redis:
+    # redis-server 的命令行参数不接受 --key=value 写法（会把下一个参数
+    # 误当成该指令的值），必须严格写成「--指令 值」成对的形式。
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory
+      - 512mb
+      - --maxmemory-policy
+      - volatile-lru
+      - --repl-diskless-sync
+      - "yes"
+      - --min-replicas-to-write
+      - "1"
+      - --min-replicas-max-lag
+      - "10"
+    networks:
+      edu-net:
+        aliases:
+          - redis-master   # 仅用于初次复制的引导；故障转移后客户端靠 Sentinel 拿到新主 IP
+
+  redis-replica-1:
+    image: redis:7.4-alpine
+    command:
+      - redis-server
+      - --replicaof
+      - redis-master
+      - "6379"
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory
+      - 512mb
+      - --maxmemory-policy
+      - volatile-lru
+      - --repl-diskless-sync
+      - "yes"
+      # 被 Sentinel 提升为主后，防脑裂配置必须继续生效
+      - --min-replicas-to-write
+      - "1"
+      - --min-replicas-max-lag
+      - "10"
+    ports:
+      - "6381:6379"
+    volumes:
+      - redis-replica-1-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [edu-net]
+
+  redis-replica-2:
+    image: redis:7.4-alpine
+    command:
+      - redis-server
+      - --replicaof
+      - redis-master
+      - "6379"
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory
+      - 512mb
+      - --maxmemory-policy
+      - volatile-lru
+      - --repl-diskless-sync
+      - "yes"
+      - --min-replicas-to-write
+      - "1"
+      - --min-replicas-max-lag
+      - "10"
+    ports:
+      - "6382:6379"
+    volumes:
+      - redis-replica-2-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [edu-net]
+
+  # 三个 Sentinel 容器内部统一监听 26379，宿主端口各不相同。
+  # 内部端口一致的好处：Sentinel 通过 __sentinel__:hello 互相发现时
+  # 看到的是各自 IP:26379，不会因端口不同产生额外配置。
+  redis-sentinel-1:
+    image: redis:7.4-alpine
+    command: ["sh", "/usr/local/bin/sentinel-entrypoint.sh"]
+    environment:
+      SENTINEL_PORT: "26379"
+      SENTINEL_MASTER_NAME: mymaster
+      SENTINEL_MASTER_HOST: redis-master
+      SENTINEL_MASTER_PORT: "6379"
+      SENTINEL_QUORUM: "2"
+      SENTINEL_DOWN_AFTER_MS: "5000"
+      SENTINEL_FAILOVER_TIMEOUT: "10000"
+    volumes:
+      - ./redis/sentinel-entrypoint.sh:/usr/local/bin/sentinel-entrypoint.sh:ro
+    ports:
+      - "26380:26379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "26379", "sentinel", "get-master-addr-by-name", "mymaster"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [edu-net]
+
+  redis-sentinel-2:
+    image: redis:7.4-alpine
+    command: ["sh", "/usr/local/bin/sentinel-entrypoint.sh"]
+    environment:
+      SENTINEL_PORT: "26379"
+      SENTINEL_MASTER_NAME: mymaster
+      SENTINEL_MASTER_HOST: redis-master
+      SENTINEL_MASTER_PORT: "6379"
+      SENTINEL_QUORUM: "2"
+      SENTINEL_DOWN_AFTER_MS: "5000"
+      SENTINEL_FAILOVER_TIMEOUT: "10000"
+    volumes:
+      - ./redis/sentinel-entrypoint.sh:/usr/local/bin/sentinel-entrypoint.sh:ro
+    ports:
+      - "26381:26379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "26379", "sentinel", "get-master-addr-by-name", "mymaster"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [edu-net]
+
+  redis-sentinel-3:
+    image: redis:7.4-alpine
+    command: ["sh", "/usr/local/bin/sentinel-entrypoint.sh"]
+    environment:
+      SENTINEL_PORT: "26379"
+      SENTINEL_MASTER_NAME: mymaster
+      SENTINEL_MASTER_HOST: redis-master
+      SENTINEL_MASTER_PORT: "6379"
+      SENTINEL_QUORUM: "2"
+      SENTINEL_DOWN_AFTER_MS: "5000"
+      SENTINEL_FAILOVER_TIMEOUT: "10000"
+    volumes:
+      - ./redis/sentinel-entrypoint.sh:/usr/local/bin/sentinel-entrypoint.sh:ro
+    ports:
+      - "26382:26379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "26379", "sentinel", "get-master-addr-by-name", "mymaster"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [edu-net]
+
+  # ── 应用侧切换为 Sentinel 客户端 ──
+  # compose 的 environment 是 map 合并：只补/覆盖这几个变量，
+  # 主 compose 里的 DB_* / CACHE_STORE / QUEUE_CONNECTION 等全部保留。
+  # 日常单节点不加载本 override，REDIS_CLIENT 仍是 phpredis，零影响。
+  app:
+    environment:
+      REDIS_CLIENT: phpredis-sentinel
+      REDIS_SENTINELS: redis-sentinel-1:26379,redis-sentinel-2:26379,redis-sentinel-3:26379
+      REDIS_SENTINEL_SERVICE: mymaster
+
+  queue:
+    environment:
+      REDIS_CLIENT: phpredis-sentinel
+      REDIS_SENTINELS: redis-sentinel-1:26379,redis-sentinel-2:26379,redis-sentinel-3:26379
+      REDIS_SENTINEL_SERVICE: mymaster
+
+  app-octane:
+    environment:
+      REDIS_CLIENT: phpredis-sentinel
+      REDIS_SENTINELS: redis-sentinel-1:26379,redis-sentinel-2:26379,redis-sentinel-3:26379
+      REDIS_SENTINEL_SERVICE: mymaster
+
+volumes:
+  redis-replica-1-data:
+  redis-replica-2-data:

@@ -1,7 +1,18 @@
 <?php
 
+use App\Redis\SentinelPhpRedisConnector;
 use Illuminate\Support\Str;
 use Pdo\Mysql;
+
+/*
+|--------------------------------------------------------------------------
+| Redis Sentinel 地址解析（Redis 高可用专题）
+|--------------------------------------------------------------------------
+| REDIS_SENTINELS 格式：host1:port1,host2:port2,host3:port3
+| 单节点模式下该变量为空，解析出空数组，不影响原有直连配置。
+| 结果是纯数组，保证 `php artisan config:cache` 可以正常序列化。
+*/
+$sentinelServers = SentinelPhpRedisConnector::parseSentinelAddresses((string) env('REDIS_SENTINELS', ''));
 
 return [
 
@@ -164,6 +175,12 @@ return [
             'backoff_algorithm' => env('REDIS_BACKOFF_ALGORITHM', 'decorrelated_jitter'),
             'backoff_base' => env('REDIS_BACKOFF_BASE', 100),
             'backoff_cap' => env('REDIS_BACKOFF_CAP', 1000),
+            // ↓ Sentinel 模式参数：仅 REDIS_CLIENT=phpredis-sentinel 时生效
+            'sentinels'         => $sentinelServers,
+            'service'           => env('REDIS_SENTINEL_SERVICE', 'mymaster'),
+            // 仅用于显式拦截：phpredis 6.3 的 RedisSentinel 不支持认证，
+            // 配了密码会让连接器抛异常而不是静默忽略。
+            'sentinel_password' => env('REDIS_SENTINEL_PASSWORD'),
         ],
 
         'cache' => [
@@ -177,6 +194,12 @@ return [
             'backoff_algorithm' => env('REDIS_BACKOFF_ALGORITHM', 'decorrelated_jitter'),
             'backoff_base' => env('REDIS_BACKOFF_BASE', 100),
             'backoff_cap' => env('REDIS_BACKOFF_CAP', 1000),
+            // ↓ Sentinel 模式参数：仅 REDIS_CLIENT=phpredis-sentinel 时生效
+            'sentinels'         => $sentinelServers,
+            'service'           => env('REDIS_SENTINEL_SERVICE', 'mymaster'),
+            // 仅用于显式拦截：phpredis 6.3 的 RedisSentinel 不支持认证，
+            // 配了密码会让连接器抛异常而不是静默忽略。
+            'sentinel_password' => env('REDIS_SENTINEL_PASSWORD'),
         ],
 
     ],

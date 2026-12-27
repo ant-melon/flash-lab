@@ -3,7 +3,9 @@
 namespace App\Providers;
 
 use App\Models\User;
+use App\Redis\SentinelPhpRedisConnector;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -22,6 +24,23 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->registerHeaderTokenGuard();
+        $this->registerRedisSentinelDriver();
+    }
+
+    /**
+     * 注册 Sentinel 感知的 Redis 驱动（Redis 高可用专题）。
+     *
+     * 只有当 .env 里 REDIS_CLIENT=phpredis-sentinel 时才会被
+     * RedisManager::connector() 选中；日常单节点仍走框架自带的
+     * phpredis 驱动，零行为变化。
+     *
+     * 注册时机放在 boot 而不是 register：RedisServiceProvider 是延迟
+     * 服务提供者，这里通过 Redis facade 触发解析后调用 extend()
+     * 注册自定义 creator，等真正建立连接时即可使用。
+     */
+    private function registerRedisSentinelDriver(): void
+    {
+        Redis::extend('phpredis-sentinel', fn () => new SentinelPhpRedisConnector);
     }
 
     /**
